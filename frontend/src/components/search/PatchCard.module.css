@@ -1,0 +1,24 @@
+.card { position: relative; min-width: 0; }
+.select {
+  display: block; width: 100%; text-align: left; padding: 6px;
+  border: 1px solid transparent; transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+.select:hover { border-color: var(--hairline); background: var(--surface); }
+.card[data-modality='s2'].selected .select { border-color: var(--optical); }
+.card[data-modality='s1'].selected .select { border-color: var(--sar); }
+.selected .select { background: var(--surface); }
+.meta { display: grid; gap: 1px; margin-top: 8px; font-size: 0.6875rem; letter-spacing: 0.04em; }
+.id { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flag {
+  position: absolute; left: 12px; top: 12px; padding: 1px 5px; font-size: 0.625rem;
+  background: var(--bg); border: 1px solid rgba(255, 255, 255, 0.4); color: var(--fg); pointer-events: none;
+}
+.info {
+  position: absolute; right: 12px; top: 12px; width: 26px; height: 26px; display: grid; place-items: center;
+  background: var(--bg); border: 1px solid var(--hairline); color: var(--fg);
+  opacity: 0; transition: opacity var(--dur-fast), background var(--dur-fast), color var(--dur-fast);
+}
+.card:hover .info, .card:focus-within .info, .selected .info { opacity: 1; }
+.info:hover { background: var(--fg); color: var(--bg); }
+@media (hover: none) { .info { opacity: 1; } }

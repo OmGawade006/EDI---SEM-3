@@ -1,0 +1,59 @@
+:root {
+  /* colour */
+  --bg: #000;
+  --fg: #fff;
+  --muted: rgba(255, 255, 255, 0.56);
+  --hairline: rgba(255, 255, 255, 0.12);
+  --surface: rgba(255, 255, 255, 0.04);
+  --optical: #39a7ff;
+  --sar: #f4b740;
+  --status-available: #5bd69a;
+  --status-not-built: rgba(255, 255, 255, 0.4);
+  --status-quarantined: #f4b740;
+  --status-excluded: #ff6b6b;
+  --accent: var(--fg);
+
+  /* type */
+  --font-sans: 'Geist Variable', 'Inter Tight', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-display: clamp(2.75rem, 5vw, 5.75rem);
+  --fs-h2: clamp(1.5rem, 2.1vw, 2.125rem);
+  --fs-eyebrow: 0.8125rem;
+  --fs-body: 0.9375rem;
+  --fs-mono: 0.75rem;
+  --lh-display: 0.82;
+  --lh-h2: 1.18;
+  --lh-body: 1.55;
+  --ls-display: -0.03em;
+  --ls-h2: -0.015em;
+  --ls-eyebrow: 0.02em;
+  --ls-mono: 0.06em;
+
+  /* layout */
+  --grid-cols: 12;
+  --gutter: 24px;
+  --margin: 32px;
+  --grid-size: 64px;
+  --grid-opacity: 0.04;
+  --header-h: 64px;
+  --page-top: calc(var(--header-h) + 56px); /* top padding for page content under the fixed header */
+  --max-w: 1680px;
+
+  /* motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.76, 0, 0.24, 1);
+  --dur-fast: 0.2s;
+  --dur-base: 0.5s;
+  --dur-slow: 1s;
+
+  /* z-index */
+  --z-grid: 1;
+  --z-content: 2;
+  --z-chrome: 50;
+  --z-curtain: 90;
+  --z-preloader: 100;
+}
+
+@media (max-width: 640px) {
+  :root { --margin: 16px; --gutter: 16px; }
+}

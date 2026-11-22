@@ -1,0 +1,27 @@
+.root { display: grid; gap: 16px; min-width: 0; }
+.group { display: grid; gap: 6px; min-width: 0; }
+.label { color: var(--muted); }
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.chip {
+  display: inline-flex; align-items: stretch; min-width: 0; max-width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.3); background: var(--surface); font-size: 0.8125rem; line-height: 1.3;
+}
+.include { border-color: var(--fg); }
+.exclude { border-style: dashed; border-color: rgba(255, 255, 255, 0.45); }
+.exclude .chipText { text-decoration: line-through; text-decoration-thickness: 1px; }
+.chipText { padding: 6px 8px; min-width: 0; overflow-wrap: anywhere; }
+.x {
+  flex: none; width: 32px; min-height: 32px; display: grid; place-items: center; cursor: pointer;
+  background: transparent; color: var(--muted); border: 0; border-left: 1px solid var(--hairline);
+  font-size: 1rem; line-height: 1; transition: color var(--dur-fast), background var(--dur-fast);
+}
+.x:hover:not(:disabled) { color: var(--bg); background: var(--fg); }
+.x:focus-visible { outline: 1px solid var(--fg); outline-offset: -3px; }
+.x:disabled { cursor: not-allowed; opacity: 0.5; }
+.empty { color: var(--muted); padding: 6px 0; font-size: 0.75rem; text-transform: none; letter-spacing: 0.02em; }
+.add, .select {
+  width: 100%; min-height: 40px; padding: 0 8px; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--hairline); font-size: 0.75rem; text-transform: none; letter-spacing: 0.02em;
+}
+.add:hover:not(:disabled), .select:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.3); }
+.add:focus-visible, .select:focus-visible { outline: none; border-color: var(--fg); box-shadow: 0 0 0 1px var(--fg); }

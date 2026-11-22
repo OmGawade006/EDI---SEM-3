@@ -1,0 +1,7 @@
+.eyebrow {
+  font-size: var(--fs-eyebrow); font-weight: 600; text-transform: uppercase;
+  letter-spacing: var(--ls-eyebrow); line-height: 1.2;
+}
+.neutral { color: var(--fg); }
+.optical { color: var(--optical); }
+.sar { color: var(--sar); }

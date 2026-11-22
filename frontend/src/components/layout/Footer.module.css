@@ -1,0 +1,7 @@
+.footer {
+  position: relative; z-index: var(--z-content); border-top: 1px solid var(--hairline);
+  padding: 48px var(--margin) 96px; display: grid; gap: 20px; background: var(--bg);
+}
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.mono { font-family: var(--font-mono); font-size: var(--fs-mono); text-transform: uppercase; letter-spacing: var(--ls-mono); color: var(--muted); }
+.cite { max-width: 62ch; font-size: var(--fs-body); color: var(--muted); }

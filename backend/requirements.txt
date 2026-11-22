@@ -1,0 +1,17 @@
+# Direct dependencies, pinned to the versions installed and tested on Python 3.14.7 (Windows).
+# Transitive dependencies are resolved by pip.
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+numpy==2.5.5
+pandas==3.1.1
+pyarrow==26.0.1
+tifffile==2026.11.16
+pillow==13.0.0
+pyproj==3.8.0
+python-multipart==0.0.34
+httpx==0.28.1
+pytest==9.2.0
+anthropic==2.12.0
+imagecodecs==2026.11.11  # compressed (LZW/DEFLATE) GeoTIFF uploads

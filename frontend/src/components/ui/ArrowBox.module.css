@@ -1,0 +1,6 @@
+.box {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none;
+  background: var(--fg); color: var(--bg);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+:global(a):hover > .box, :global(button):hover > .box { transform: translate(2px, -2px); }

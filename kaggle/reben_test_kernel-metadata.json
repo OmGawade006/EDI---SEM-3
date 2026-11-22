@@ -1,0 +1,15 @@
+{
+  "id": "omgawade007/edi-reben-test-embed",
+  "title": "EDI reBEN Test Embed",
+  "code_file": "reben_test_embed.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["omgawade007/edi-benge-exclusion"],
+  "competition_sources": [],
+  "kernel_sources": ["omgawade007/edi-croma-reben-finetune"],
+  "model_sources": []
+}

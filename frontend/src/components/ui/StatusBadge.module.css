@@ -1,0 +1,15 @@
+.badge {
+  --c: var(--status-not-built);
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  color: var(--c);
+  font-family: var(--font-mono); font-size: var(--fs-mono);
+  text-transform: uppercase; letter-spacing: var(--ls-mono); line-height: 1.2;
+  white-space: nowrap;
+}
+.dot { width: 6px; height: 6px; background: var(--c); }
+.available { --c: var(--status-available); }
+.notBuilt { --c: var(--status-not-built); }
+.quarantined { --c: var(--status-quarantined); }
+.excluded { --c: var(--status-excluded); }

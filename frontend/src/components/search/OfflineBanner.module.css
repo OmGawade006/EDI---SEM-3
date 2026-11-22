@@ -1,0 +1,14 @@
+.banner {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  padding: 14px 16px; border: 1px dashed rgba(255, 255, 255, 0.36); background: var(--surface);
+}
+.text { min-width: 0; }
+.title { color: var(--fg); margin-bottom: 4px; }
+.body { color: var(--muted); font-size: 0.8125rem; line-height: 1.5; }
+.url { font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg); word-break: break-all; }
+.retry {
+  flex: none; padding: 8px 12px; border: 1px solid var(--fg); color: var(--fg);
+  transition: background var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+}
+.retry:hover { background: var(--fg); color: var(--bg); }
+@media (max-width: 480px) { .banner { flex-direction: column; } }

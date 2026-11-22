@@ -1,0 +1,64 @@
+.pipeline {
+  position: relative;
+  height: 100svh;
+  overflow: hidden;
+}
+.label {
+  position: absolute;
+  top: calc(var(--header-h) + 28px);
+  inset-inline: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-inline: var(--margin);
+  color: var(--muted);
+}
+.labelEyebrow { color: var(--fg); }
+
+.chapter {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding-top: calc(var(--header-h) + 72px);
+  padding-bottom: clamp(104px, 15vh, 150px);
+  pointer-events: none;
+}
+.chapter > * { pointer-events: auto; }
+.inner { row-gap: 0; }
+.num { grid-column: 1 / span 6; color: var(--muted); margin-bottom: 20px; }
+.numNow { color: var(--fg); }
+.wordWrap { grid-column: 1 / span 9; overflow: hidden; padding-bottom: 0.08em; margin-bottom: -0.08em; }
+.word { display: block; will-change: transform; }
+.text {
+  grid-column: 1 / span 4;
+  margin-top: 32px;
+  max-width: 38ch;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--muted);
+}
+.status { grid-column: 1 / span 5; margin-top: 28px; display: grid; gap: 10px; justify-items: start; }
+.statusRow { display: grid; gap: 8px; justify-items: start; }
+.compName { color: var(--muted); }
+.note { max-width: 46ch; font-size: var(--fs-mono); line-height: 1.5; color: var(--muted); font-family: var(--font-mono); }
+.unavailable { color: var(--muted); border: 1px solid var(--hairline); padding: 4px 10px; }
+.sceneNote { margin-top: 20px; grid-column: 1 / span 5; color: var(--muted); }
+
+/* Reduced motion: chapters stack as ordinary content, no pin. */
+.static { height: auto; overflow: visible; padding-block: 120px 48px; }
+.static .label { position: static; padding-bottom: 40px; }
+.static .chapter {
+  position: relative; inset: auto; padding-top: 0; padding-bottom: 96px; min-height: 70svh; justify-content: center;
+}
+
+@media (max-width: 900px) {
+  .num, .wordWrap, .text, .status, .sceneNote { grid-column: 1 / -1; }
+  .text { max-width: 44ch; }
+}
+@media (max-width: 640px) {
+  .chapter { padding-bottom: 120px; }
+  .text { margin-top: 20px; }
+  .status { margin-top: 18px; }
+}

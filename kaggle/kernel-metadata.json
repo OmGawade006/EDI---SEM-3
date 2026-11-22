@@ -1,0 +1,15 @@
+{
+  "id": "<KAGGLE_USERNAME>/edi-croma-reben-finetune",
+  "title": "EDI CROMA reBEN Finetune",
+  "code_file": "reben_finetune.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["<KAGGLE_USERNAME>/edi-benge-exclusion"],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

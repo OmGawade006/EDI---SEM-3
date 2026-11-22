@@ -1,0 +1,4 @@
+.curtain {
+  position: fixed; inset: 0; z-index: var(--z-curtain); background: #0b0b0b;
+  border-block: 1px solid var(--hairline); pointer-events: none; will-change: transform;
+}

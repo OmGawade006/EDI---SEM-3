@@ -1,0 +1,8 @@
+.cta {
+  position: fixed; right: var(--margin); bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: var(--z-chrome);
+  display: inline-flex; align-items: center; gap: 12px;
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.hidden { opacity: 0; transform: translateY(16px); pointer-events: none; }
+.text { font-size: var(--fs-eyebrow); font-weight: 600; text-transform: uppercase; letter-spacing: var(--ls-eyebrow); }
+@media (max-width: 860px) { .cta { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); } .text { display: none; } }

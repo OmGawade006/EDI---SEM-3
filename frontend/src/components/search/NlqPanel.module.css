@@ -1,0 +1,41 @@
+.panel { display: grid; gap: 24px; min-width: 0; }
+.field { display: grid; gap: 10px; justify-items: start; min-width: 0; }
+.field > * { max-width: 100%; }
+.label { color: var(--muted); }
+.refine { color: var(--muted); text-transform: none; letter-spacing: 0.02em; line-height: 1.4; margin: 0; }
+.pid { color: var(--fg); word-break: break-all; }
+.textarea {
+  width: 100%; min-height: 84px; padding: 10px; resize: vertical; background: transparent; color: var(--fg);
+  border: 1px solid var(--hairline); font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.5;
+  transition: border-color var(--dur-fast);
+}
+.textarea::placeholder { color: rgba(255, 255, 255, 0.3); }
+.textarea:hover { border-color: rgba(255, 255, 255, 0.3); }
+.textarea:focus-visible { border-color: var(--fg); outline: none; box-shadow: 0 0 0 1px var(--fg); }
+.textarea[aria-invalid='true'] { border-style: dashed; border-color: var(--fg); }
+.error { margin: 0; font-size: 0.75rem; line-height: 1.4; color: var(--fg); }
+.error::before { content: '× '; font-family: var(--font-mono); }
+
+.examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.example {
+  padding: 7px 10px; text-align: left; cursor: pointer; background: transparent; color: var(--muted);
+  border: 1px solid var(--hairline); text-transform: none; letter-spacing: 0.02em; font-size: 0.75rem; line-height: 1.35;
+  transition: color var(--dur-fast), border-color var(--dur-fast);
+}
+.example:hover:not(:disabled) { color: var(--fg); border-color: rgba(255, 255, 255, 0.3); }
+.example:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+.example:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.plan { display: grid; gap: 16px; padding: 16px; border: 1px solid var(--hairline); border-left: 2px solid var(--fg); min-width: 0; }
+.planHead { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.planTitle { margin: 0; color: var(--fg); font-weight: 600; }
+.badge { padding: 4px 8px; border: 1px solid var(--hairline); font-size: 0.6875rem; cursor: default; }
+.badgeLlm { border-color: var(--fg); color: var(--fg); }
+.badgeKw { border-style: dashed; color: var(--muted); }
+.badge:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+.reason { margin: -6px 0 0; color: var(--muted); text-transform: none; letter-spacing: 0.02em; line-height: 1.4; overflow-wrap: anywhere; }
+.summary { margin: 0; font-size: 0.875rem; line-height: 1.5; }
+.unmatched { margin: 0; padding: 8px 10px; border: 1px dashed rgba(255, 255, 255, 0.45); text-transform: none; letter-spacing: 0.02em; line-height: 1.4; overflow-wrap: anywhere; }
+.go { display: grid; gap: 8px; justify-items: start; }
+.go > * { max-width: 100%; }
+.note { margin: 0; color: var(--muted); text-transform: none; letter-spacing: 0.02em; line-height: 1.4; }

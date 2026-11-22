@@ -1,0 +1,17 @@
+.frame {
+  position: relative; width: 100%; aspect-ratio: 1; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--hairline);
+}
+.img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--dur-base) var(--ease-out); image-rendering: auto; }
+.ready { opacity: 1; }
+.loading::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.07) 50%, transparent 80%);
+  background-size: 200% 100%; animation: shimmer 1.4s linear infinite;
+}
+.fail {
+  position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+  padding: 8px; color: var(--muted);
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255, 255, 255, 0.04) 6px 7px);
+}
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }

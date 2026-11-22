@@ -1,0 +1,32 @@
+[project]
+name = "edi-retrieval-backend"
+version = "0.1.0"
+description = "Backend for the EDI cross-modal satellite retrieval project (BEN-GE-8K)."
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "numpy>=2.0",
+  "pandas>=2.2",
+  "pyarrow>=16",
+  "tifffile>=2024.5",
+  "pillow>=10.3",
+  "pyproj>=3.6",
+  "python-multipart>=0.0.9",
+  "httpx>=0.27",
+  "anthropic>=2.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+markers = [
+  "dataset: reads a few real patches from the (slow, read-only) BEN-GE-8K dataset; skipped if EDI_DATASET_ROOT is missing",
+]
+

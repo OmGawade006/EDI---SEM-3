@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend",
+      "runtimeExecutable": "D:\\edi-retrieval\\backend\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "uvicorn", "app.main:app", "--app-dir", "D:\\edi-retrieval\\backend", "--port", "8000"],
+      "cwd": "D:\\edi-retrieval\\backend",
+      "port": 8000
+    },
+    {
+      "name": "frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "D:\\edi-retrieval\\frontend", "run", "dev", "--", "--port", "5173", "--strictPort"],
+      "cwd": "D:\\edi-retrieval\\frontend",
+      "port": 5173
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+/* Persistent landing canvas. Prepended to <body> at z-index 0: the landing <main> is positioned above it. */
+.host {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: transparent;
+}
+.host canvas { display: block; }

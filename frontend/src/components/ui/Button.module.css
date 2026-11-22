@@ -1,0 +1,15 @@
+.btn {
+  display: inline-flex; align-items: center; gap: 12px;
+  font-size: var(--fs-eyebrow); font-weight: 600; text-transform: uppercase;
+  letter-spacing: var(--ls-eyebrow); line-height: 1;
+  border: 1px solid var(--fg); color: var(--fg); background: transparent;
+  transition: background var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), opacity var(--dur-fast);
+}
+.md { padding: 0 0 0 16px; min-height: 40px; }
+.sm { padding: 0 14px; min-height: 34px; }
+.label { padding-block: 12px; }
+.btn:has(> :last-child:not(.label)) .label { padding-block: 0; }
+.outline:hover { background: var(--fg); color: var(--bg); }
+.solid { background: var(--fg); color: var(--bg); }
+.solid:hover { background: transparent; color: var(--fg); }
+.btn:disabled { opacity: 0.4; pointer-events: none; }
