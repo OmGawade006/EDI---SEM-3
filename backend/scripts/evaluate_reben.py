@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -195,9 +196,25 @@ def evaluate_mode_chunked(
     return ChunkedResult(res, queries)
 
 
-def run_config(fs, emb, probs=None, weight=None, chunk=CHUNK, strict_jaccard=P.STRICT_JACCARD, log=None) -> dict[tuple[str, str], ChunkedResult]:
+def parse_modes(modes) -> list[tuple[str, str]]:
+    """None -> all four modes; else an iterable of 's1->s2' / 's1-s2' / 's1:s2' style strings (or (q, t) tuples) -> ordered subset of P.MODES."""
+    if not modes:
+        return list(P.MODES)
+    want = set()
+    for m in modes:
+        if isinstance(m, tuple):
+            want.add(m)
+            continue
+        parts = re.findall(r"s\d+", str(m).strip().lower())
+        if len(parts) != 2 or (parts[0], parts[1]) not in P.MODES:
+            raise SystemExit(f"unknown mode {m!r}; choose from {', '.join(R.mode_key(q, t) for q, t in P.MODES)}")
+        want.add((parts[0], parts[1]))
+    return [m for m in P.MODES if m in want]
+
+
+def run_config(fs, emb, probs=None, weight=None, chunk=CHUNK, strict_jaccard=P.STRICT_JACCARD, log=None, modes=None) -> dict[tuple[str, str], ChunkedResult]:
     out = {}
-    for q, t in P.MODES:
+    for q, t in parse_modes(modes):
         t0 = time.time()
         out[(q, t)] = evaluate_mode_chunked(fs, q, t, emb, probs, weight, chunk, strict_jaccard=strict_jaccard)
         if log:
@@ -272,55 +289,109 @@ def per_class_block(results, y19: np.ndarray, n_boot: int, seed: int) -> dict[st
 def encoder_report(
     *, label: str, fs: FeatureSet, run_id: str, model, verifier_weight: float | None, verifier_src: str | None,
     n_boot: int, seed: int, chunk: int, strict_jaccard: float, meta: pd.DataFrame, log=None,
+    configs_wanted=None, modes=None, with_details: bool = True,
 ) -> dict[str, Any]:
-    """Configs A (raw L2-normalised embeddings), B (+heads), C (+verification, only with a VAL-tuned weight)."""
+    """Configs A (raw L2-normalised embeddings), B (+heads), C (+verification, only with a VAL-tuned weight).
+    ``configs_wanted`` (e.g. ("B", "C")) restricts which configs are computed; ``modes`` restricts the retrieval modes;
+    ``with_details=False`` skips the slice / per-class blocks (used for the extra seeds of a multi-seed run)."""
     from app.training.runs import embed_all, frozen_embeddings
 
-    emb_a = frozen_embeddings(fs)
+    want = set(configs_wanted) if configs_wanted else {"A", "B", "C"}
     emb_b, probs_b = embed_all(model, fs)
-    configs: list[tuple[str, dict, dict | None, float | None]] = [("A", emb_a, None, None), ("B", emb_b, None, None)]
-    if verifier_weight is not None:
+    configs: list[tuple[str, dict, dict | None, float | None]] = []
+    if "A" in want:
+        configs.append(("A", frozen_embeddings(fs), None, None))
+    if "B" in want:
+        configs.append(("B", emb_b, None, None))
+    if verifier_weight is not None and "C" in want:
         configs.append(("C", emb_b, probs_b, verifier_weight))
+    if not configs:
+        raise SystemExit(f"[{label}] no config to run (wanted {sorted(want)}; C needs a verifier weight)")
     ablation, results_by_cfg = [], {}
     for cid, e, p, w in configs:
         if log:
             log(f"  [{label}] config {cid}")
-        res = run_config(fs, e, p, w, chunk, strict_jaccard, log)
+        res = run_config(fs, e, p, w, chunk, strict_jaccard, log, modes)
         results_by_cfg[cid] = res
         ablation.append({"id": cid, "label": R.CONFIG_LABELS[cid], "metrics": flat_metrics(res, n_boot, seed)})
-    head_cfg = "C" if "C" in results_by_cfg else "B"
+    head_cfg = "C" if "C" in results_by_cfg else ("B" if "B" in results_by_cfg else "A")
     head = results_by_cfg[head_cfg]
+    detail_cfgs = ("A", head_cfg) if with_details else ()
     return {
         "label": label, "run_id": run_id, "encoder": fs.encoder, "headline_config": head_cfg,
         "modes": modes_block(head, n_boot, seed), "ablation": ablation,
-        "slices": {cid: slices_block(r, meta, n_boot, seed) for cid, r in results_by_cfg.items() if cid in ("A", head_cfg)},
-        "per_class_strict_precision@10": {cid: per_class_block(r, fs.y19, n_boot, seed) for cid, r in results_by_cfg.items() if cid in ("A", head_cfg)},
+        "slices": {cid: slices_block(r, meta, n_boot, seed) for cid, r in results_by_cfg.items() if cid in detail_cfgs},
+        "per_class_strict_precision@10": {cid: per_class_block(r, fs.y19, n_boot, seed) for cid, r in results_by_cfg.items() if cid in detail_cfgs},
         "verifier": ({"weight": verifier_weight, "tuned_on": "BEN-GE-8K val (never on reBEN)", "source": verifier_src}
                      if verifier_weight is not None else None),
     }
 
 
+def _mean_std(vals: list[float | None]) -> tuple[float | None, float | None]:
+    """Mean and sample std (ddof=1; 0.0 for a single value) of the non-None values."""
+    v = np.array([x for x in vals if x is not None and np.isfinite(x)], dtype=np.float64)
+    if v.size == 0:
+        return None, None
+    return float(v.mean()), (float(v.std(ddof=1)) if v.size > 1 else 0.0)
+
+
+def aggregate_seeds(seed_reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Across-seed mean / std of every point value, per config. Config A (raw embeddings) does not depend on the heads, so it is computed
+    once (first seed) and reported with std 0 and ``seed_independent``."""
+    cfg_ids = list(dict.fromkeys(a["id"] for r in seed_reports for a in r["ablation"]))
+    out = []
+    for cid in cfg_ids:
+        per_seed = [next(a for a in r["ablation"] if a["id"] == cid) for r in seed_reports if any(a["id"] == cid for a in r["ablation"])]
+        ids = [r["run_id"] for r in seed_reports if any(a["id"] == cid for a in r["ablation"])]
+        metrics = {}
+        for k in per_seed[0]["metrics"]:
+            vals = [a["metrics"][k]["value"] if a["metrics"].get(k) else None for a in per_seed]
+            mean, std = _mean_std(vals)
+            metrics[k] = {"mean": mean, "std": std, "values": vals}
+        out.append({"id": cid, "label": per_seed[0]["label"], "n_seeds": len(per_seed), "run_ids": ids,
+                    "seed_independent": cid == "A", "std_ddof": 1, "metrics": metrics})
+    return out
+
+
 def build_reben_report(
-    *, data: RebenData, heads: dict[str, dict[str, Any]], eval_id: str, n_boot: int = 1000, seed: int = 0, chunk: int = CHUNK,
-    strict_jaccard: float = P.STRICT_JACCARD, log=None,
+    *, data: RebenData, heads: dict[str, Any], eval_id: str, n_boot: int = 1000, seed: int = 0, chunk: int = CHUNK,
+    strict_jaccard: float = P.STRICT_JACCARD, log=None, configs=None, modes=None,
 ) -> dict[str, Any]:
-    """``heads``: {"frozen"|"ft": {"model": AlignmentModel, "encoder": str, "run_id": str, "weight": float|None, "verifier_src": str|None}}."""
+    """``heads``: {"frozen"|"ft"|"concat": H} with H = {"model": AlignmentModel, "encoder": str, "run_id": str, "weight": float|None,
+    "verifier_src": str|None} (one training run) or a LIST of such dicts (several seeds -> mean +/- std across seeds, plus every
+    seed's bootstrap CIs). ``configs`` (e.g. ("B", "C")) and ``modes`` (e.g. ("s1->s2", "s2->s1")) restrict what is computed."""
     t0 = time.time()
     encoders: dict[str, Any] = {}
+    mode_list = parse_modes(modes)
     for key in MODEL_KEYS:
         if key not in heads:
             continue
-        h = heads[key]
+        hs = heads[key] if isinstance(heads[key], (list, tuple)) else [heads[key]]
         if key not in data.emb:
             raise SystemExit(f"{key}: embeddings not loaded (for concat pass concat=True to load_reben_data)")
-        fs = make_featureset(h["encoder"], data.meta, data.emb[key]["s1"], data.emb[key]["s2"])
-        if fs.dim != h["model"].cfg.in_dim:
-            raise SystemExit(f"{key}: embeddings have dim {fs.dim} but heads expect {h['model'].cfg.in_dim}")
-        if log:
-            log(f"evaluating {key} encoder with heads {h['run_id']} on {fs.n} patches")
-        encoders[key] = encoder_report(label=key, fs=fs, run_id=h["run_id"], model=h["model"], verifier_weight=h.get("weight"),
+        reps = []
+        for si, h in enumerate(hs):
+            fs = make_featureset(h["encoder"], data.meta, data.emb[key]["s1"], data.emb[key]["s2"])
+            if fs.dim != h["model"].cfg.in_dim:
+                raise SystemExit(f"{key}: embeddings have dim {fs.dim} but heads expect {h['model'].cfg.in_dim}")
+            if log:
+                log(f"evaluating {key} encoder with heads {h['run_id']} on {fs.n} patches (seed {si + 1}/{len(hs)})")
+            wanted = configs
+            if si > 0 and (configs is None or "A" in configs):   # A does not depend on the heads: computed once
+                wanted = tuple(c for c in (configs or ("A", "B", "C")) if c != "A")
+                if not wanted:
+                    continue
+            reps.append(encoder_report(label=key, fs=fs, run_id=h["run_id"], model=h["model"], verifier_weight=h.get("weight"),
                                        verifier_src=h.get("verifier_src"), n_boot=n_boot, seed=seed, chunk=chunk,
-                                       strict_jaccard=strict_jaccard, meta=data.meta, log=log)
+                                       strict_jaccard=strict_jaccard, meta=data.meta, log=log,
+                                       configs_wanted=wanted, modes=modes, with_details=(si == 0)))
+        enc = reps[0]
+        if len(reps) > 1:
+            enc["run_ids"] = [r["run_id"] for r in reps]
+            enc["multi_seed"] = {"n_seeds": len(reps), "std_ddof": 1, "ablation": aggregate_seeds(reps),
+                                 "per_seed": [{"run_id": r["run_id"], "headline_config": r["headline_config"], "ablation": r["ablation"],
+                                               "verifier": r["verifier"]} for r in reps]}
+        encoders[key] = enc
     if not encoders:
         raise SystemExit("nothing to evaluate: pass --frozen-run-id, --ft-run-id and/or --concat-run-id")
     primary = encoders.get("concat") or encoders.get("ft") or encoders["frozen"]
@@ -336,7 +407,10 @@ def build_reben_report(
         "n_boot": n_boot, "bootstrap_seed": seed, "rerank_depth": DEFAULT_RERANK_DEPTH, "query_chunk": chunk,
         "rank_ties": "rank = 1 + number of strictly higher scores",
         "nothing_tuned_on_reben": True,
+        "modes": [R.mode_key(q, t) for q, t in mode_list], "configs_requested": list(configs) if configs else ["A", "B", "C"],
+        "n_seeds": {k: len(e.get("run_ids", [e["run_id"]])) for k, e in encoders.items()},
     }
+    multi = any("multi_seed" in e for e in encoders.values())
     dataset = {
         "selection": {k: v for k, v in sel.items() if k != "countries"}, "countries": sel.get("countries"),
         "run_info": {k: ri.get(k) for k in ("started_utc", "device", "torch_version", "n_selected", "n_encoded", "n_missing",
@@ -359,9 +433,20 @@ def build_reben_report(
         "contains none (flagged patches are in a separate parquet), in which case the True slice is empty.",
         "Gallery size is ~20k, so chance levels (base_rate / strict_base_rate) and precision values are not comparable with the 800-patch BEN-GE test gallery.",
         R.RELEVANCE_SENTENCE.format(thr=strict_jaccard),
-        "Heads: ONE training run per model (" + "; ".join(f"{k}: {e['run_id']}" for k, e in encoders.items())
-        + "), seed 0 where the run id says _s0_; no seed-to-seed spread is reflected in the CIs (they only cover query resampling).",
     ]
+    if multi:
+        notes.append(
+            "Heads: SEVERAL training runs per model (" + "; ".join(f"{k}: {', '.join(e.get('run_ids', [e['run_id']]))}" for k, e in encoders.items())
+            + "). Multi-seed tables give mean +/- sample std (ddof=1) over the seeds' point values; the [CI] columns of each seed's own "
+            "tables (and the first seed's headline / slice / per-class blocks) only cover query resampling. Config A has no heads, "
+            "so it is computed once (std 0). A verification weight shared by several seeds is the one tuned for the first seed on BEN-GE VAL "
+            "unless overridden on the command line (see the 'verifier' block of each model).")
+    else:
+        notes.append(
+            "Heads: ONE training run per model (" + "; ".join(f"{k}: {e['run_id']}" for k, e in encoders.items())
+            + "), seed 0 where the run id says _s0_; no seed-to-seed spread is reflected in the CIs (they only cover query resampling).")
+    if configs or modes:
+        notes.append(f"Subset run: configs {protocol['configs_requested']}, modes {protocol['modes']} (not the full A/B/C x 4-mode protocol).")
     if "concat" in encoders:
         notes.append("Combined model: per-encoder L2-normalised (float32) frozen and fine-tuned reBEN embeddings, hstacked [frozen | ft] to 1536-d on the fly, "
                      "built exactly as features/croma_concat_frozen_ft; scored with the heads trained on that BEN-GE feature set.")
@@ -388,11 +473,16 @@ def render_markdown(report: dict[str, Any]) -> str:
     L.append(f"- Hardware: {report['hardware']}  |  created {report['created']}")
     L.append("")
     names = ["pair_recall@1", "pair_recall@5", "pair_recall@10", "pair_mrr", "precision@10", "recall@10", "f1@10", "map@10", "ndcg@10"]
+    modes = report_modes(report)
+    if any("multi_seed" in e for e in report["encoders"].values()):
+        L.extend(multi_seed_section(report, names, modes))
     if len(report["encoders"]) > 1:
         L.extend(side_by_side(report, names))
     skeys = ["base_rate", "strict_base_rate", "strict_precision@10", "strict_recall@10", "strict_f1@10", "strict_map@10"]
     for key, enc in report["encoders"].items():
-        L.append(f"## Encoder `{enc['label']}` ({enc['encoder']}), heads `{enc['run_id']}`, headline config {enc['headline_config']}")
+        heads_txt = ", ".join(f"`{r}`" for r in enc["run_ids"]) if "run_ids" in enc else f"`{enc['run_id']}`"
+        L.append(f"## Encoder `{enc['label']}` ({enc['encoder']}), heads {heads_txt}, headline config {enc['headline_config']}"
+                 + (" (blocks below: first seed only)" if "run_ids" in enc else ""))
         L.append("")
         if enc["verifier"]:
             L.append(f"Verification weight {enc['verifier']['weight']} ({enc['verifier']['tuned_on']}; {enc['verifier']['source']}).")
@@ -402,14 +492,14 @@ def render_markdown(report: dict[str, Any]) -> str:
             L.append("")
             L.append("| mode | " + " | ".join(names) + " |")
             L.append("|---|" + "---|" * len(names))
-            for q, t in P.MODES:
+            for q, t in modes:
                 L.append(f"| {q}->{t} | " + " | ".join(R._fmt(row["metrics"].get(f"{R.mode_key(q, t)}/{n}")) for n in names) + " |")
             L.append("")
             L.append("Strict relevance and chance levels:")
             L.append("")
             L.append("| mode | " + " | ".join(skeys) + " |")
             L.append("|---|" + "---|" * len(skeys))
-            for q, t in P.MODES:
+            for q, t in modes:
                 L.append(f"| {q}->{t} | " + " | ".join(R._fmt(row["metrics"].get(f"{R.mode_key(q, t)}/{n}")) for n in skeys) + " |")
             L.append("")
         for cid, sl in enc["slices"].items():
@@ -425,7 +515,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         for cid, pc in enc["per_class_strict_precision@10"].items():
             L.append(f"### Per-class strict P@10 (config {cid}): queries whose label set contains the class (value [CI] / chance, n queries of the first mode)")
             L.append("")
-            mk = [R.mode_key(q, t) for q, t in P.MODES]
+            mk = [R.mode_key(q, t) for q, t in modes]
             L.append("| class | n | " + " | ".join(mk) + " |")
             L.append("|---|---|" + "---|" * len(mk))
             for cname, row in pc.items():
@@ -444,20 +534,61 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(L) + "\n"
 
 
+def report_modes(report: dict[str, Any]) -> list[tuple[str, str]]:
+    return parse_modes(report.get("protocol", {}).get("modes"))
+
+
+def _fmt_ms(v: dict[str, Any] | None) -> str:
+    if not v or v.get("mean") is None:
+        return "n/a"
+    return f"{v['mean']:.3f} ± {v['std']:.3f}"
+
+
+def multi_seed_section(report: dict[str, Any], names: list[str], modes: list[tuple[str, str]]) -> list[str]:
+    """Mean ± std across seeds (sample std, ddof=1) per mode, for every multi-seed model at every config it ran."""
+    L = ["## Multi-seed summary (mean ± std over the heads' training seeds)", ""]
+    for key, enc in report["encoders"].items():
+        ms = enc.get("multi_seed")
+        if not ms:
+            continue
+        L.append(f"### `{key}`: {ms['n_seeds']} seeds ({', '.join(enc['run_ids'])})")
+        L.append("")
+        for row in ms["ablation"]:
+            L.append(f"Config {row['id']}: {row['label']} ({row['n_seeds']} seed(s)" + ("; no heads involved, std 0" if row["seed_independent"] else "") + ")")
+            L.append("")
+            L.append("| mode | " + " | ".join(names) + " |")
+            L.append("|---|" + "---|" * len(names))
+            for q, t in modes:
+                L.append(f"| {q}->{t} | " + " | ".join(_fmt_ms(row["metrics"].get(f"{R.mode_key(q, t)}/{n}")) for n in names) + " |")
+            L.append("")
+        v = enc.get("verifier")
+        if v:
+            L.append(f"Verification weight used for every seed: {v['weight']} ({v['source']}).")
+            L.append("")
+    return L
+
+
 def side_by_side(report: dict[str, Any], names: list[str]) -> list[str]:
-    """One table per mode: every model (frozen / fine-tuned / combined) at its headline config, plus config A."""
+    """One table per mode: every model (frozen / fine-tuned / combined) at its headline config, plus config A.
+    Multi-seed models show mean ± std over seeds, single-seed ones the point value with its bootstrap CI."""
     encs = report["encoders"]
     L = ["## Side by side: " + " / ".join(MODEL_TITLES.get(k, k) for k in encs), ""]
-    for q, t in P.MODES:
+    for q, t in report_modes(report):
         L.append(f"### {q}->{t}")
         L.append("")
         L.append("| model | config | " + " | ".join(names) + " |")
         L.append("|---|---|" + "---|" * len(names))
         for key, enc in encs.items():
             by_id = {a["id"]: a for a in enc["ablation"]}
+            ms = {a["id"]: a for a in enc["multi_seed"]["ablation"]} if "multi_seed" in enc else {}
             for cid in dict.fromkeys(["A", enc["headline_config"]]):
-                row = by_id[cid]
-                L.append(f"| {MODEL_TITLES.get(key, key)} | {cid} | " + " | ".join(R._fmt(row["metrics"].get(f"{R.mode_key(q, t)}/{n}")) for n in names) + " |")
+                if cid not in by_id:
+                    continue
+                if cid in ms:
+                    cells = [_fmt_ms(ms[cid]["metrics"].get(f"{R.mode_key(q, t)}/{n}")) for n in names]
+                else:
+                    cells = [R._fmt(by_id[cid]["metrics"].get(f"{R.mode_key(q, t)}/{n}")) for n in names]
+                L.append(f"| {MODEL_TITLES.get(key, key)} | {cid} | " + " | ".join(cells) + " |")
         L.append("")
     return L
 
@@ -473,13 +604,19 @@ def find_verifier_json(settings, run_id: str) -> Path | None:
             continue
         try:
             if json.loads(rj.read_text(encoding="utf-8")).get("run_id") == run_id:
-                cands.append((vj.stat().st_mtime, vj))
+                obj = json.loads(vj.read_text(encoding="utf-8")).get("objective")
+                # the original balanced tuning wins over later re-tunings (e.g. objective fusion_r1) so a default lookup stays
+                # reproducible; a re-tuned weight is chosen explicitly with --verifier-weight-<model> / --verifier-json-<model>
+                cands.append((obj in (None, "balanced"), vj.stat().st_mtime, vj))
         except (OSError, ValueError):
             continue
-    return max(cands)[1] if cands else None
+    return max(cands)[2] if cands else None
 
 
-def load_heads(settings, key: str, run_id: str, expected_encoder: str, verifier_json: str | None, no_verify: bool, log) -> dict[str, Any]:
+def load_heads(settings, key: str, run_id: str, expected_encoder: str, verifier_json: str | None, no_verify: bool, log,
+               weight_override: float | None = None, quiet_missing: bool = False) -> dict[str, Any]:
+    """``weight_override`` (--verifier-weight-<model>) replaces the verifier.json weight (e.g. a re-tuned one); ``quiet_missing`` suppresses
+    the 'no verifier.json' warning (the caller fills in a shared weight)."""
     from app.training.runs import load_run
 
     model, cfg = load_run(settings, run_id)
@@ -488,30 +625,55 @@ def load_heads(settings, key: str, run_id: str, expected_encoder: str, verifier_
                          f"encoder that produced the embeddings (frozen heads <-> frozen embeddings, fine-tuned heads <-> fine-tuned embeddings).")
     weight, src = None, None
     if not no_verify:
+        if weight_override is not None:
+            weight, src = float(weight_override), "command-line override (--verifier-weight-" + key + ")"
+            return {"model": model, "encoder": cfg["encoder"], "run_id": run_id, "weight": weight, "verifier_src": src}
         vj = Path(verifier_json) if verifier_json else find_verifier_json(settings, run_id)
         if vj is not None and vj.is_file():
             v = json.loads(vj.read_text(encoding="utf-8"))
             if v.get("tuned_on") != "val":
                 raise SystemExit(f"{vj}: weight was not tuned on val")
             weight, src = float(v["weight"]), str(vj)
-        else:
+        elif not quiet_missing:
             log(f"WARNING [{key}]: no VAL-tuned verifier.json found for run {run_id}; config C is skipped (never tuned on reBEN). "
-                f"Run scripts/evaluate.py --run-id {run_id} first or pass --{key}-verifier-json.")
+                f"Run scripts/evaluate.py --run-id {run_id} first or pass --{key}-verifier-json / --verifier-weight-{key}.")
     return {"model": model, "encoder": cfg["encoder"], "run_id": run_id, "weight": weight, "verifier_src": src}
+
+
+def load_head_runs(settings, key: str, run_ids: list[str], expected_encoder: str, verifier_json: str | None, no_verify: bool, log,
+                   weight_override: float | None = None) -> list[dict[str, Any]]:
+    """One heads dict per run id. A seed without its own VAL-tuned verifier.json reuses the weight of the first seed that has one."""
+    out = [load_heads(settings, key, r, expected_encoder, verifier_json, no_verify, log, weight_override, quiet_missing=(i > 0))
+           for i, r in enumerate(run_ids)]
+    donor = next((h for h in out if h["weight"] is not None), None)
+    for h in out:
+        if h["weight"] is None and donor is not None and not no_verify:
+            log(f"[{key}] run {h['run_id']} has no verifier.json of its own; reusing weight {donor['weight']} from {donor['run_id']}")
+            h["weight"], h["verifier_src"] = donor["weight"], f"{donor['verifier_src']} (weight of {donor['run_id']}, reused)"
+    return out
+
+
+def _run_ids(values: list[str] | None) -> list[str]:
+    """--x-run-id accepts several ids, space or comma separated."""
+    return [r for v in (values or []) for r in v.split(",") if r]
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-dir", required=True, help="kernel output dir (meta.parquet, embeddings_*.npy, run_info.json)")
-    ap.add_argument("--frozen-run-id", default=None, help="heads trained on FROZEN croma_base features (BEN-GE-8K)")
-    ap.add_argument("--ft-run-id", default=None, help="heads trained on FINE-TUNED encoder features (BEN-GE-8K)")
-    ap.add_argument("--concat-run-id", default=None, help="heads trained on the CONCATENATED [frozen|ft] features (built on the fly from the two embedding sets)")
+    ap.add_argument("--frozen-run-id", nargs="+", default=None, help="heads trained on FROZEN croma_base features (BEN-GE-8K); several ids (seeds) -> mean +/- std")
+    ap.add_argument("--ft-run-id", nargs="+", default=None, help="heads trained on FINE-TUNED encoder features (BEN-GE-8K); several ids allowed")
+    ap.add_argument("--concat-run-id", nargs="+", default=None, help="heads trained on the CONCATENATED [frozen|ft] features (built on the fly); several ids allowed")
     ap.add_argument("--frozen-encoder", default=DEFAULT_FROZEN_ENCODER)
     ap.add_argument("--ft-encoder", default=DEFAULT_FT_ENCODER)
     ap.add_argument("--concat-encoder", default=DEFAULT_CONCAT_ENCODER)
-    ap.add_argument("--concat-verifier-json", default=None)
-    ap.add_argument("--frozen-verifier-json", default=None)
-    ap.add_argument("--ft-verifier-json", default=None)
+    for k in MODEL_KEYS:
+        ap.add_argument(f"--{k}-verifier-json", f"--verifier-json-{k}", dest=f"{k}_verifier_json", default=None,
+                        help=f"verifier.json (tuned_on=val) to take the {k} model's config-C weight from")
+        ap.add_argument(f"--verifier-weight-{k}", dest=f"verifier_weight_{k}", type=float, default=None,
+                        help=f"override the {k} model's config-C weight (e.g. a re-tuned one); used for every seed")
+    ap.add_argument("--configs", nargs="+", default=None, choices=["A", "B", "C"], help="only compute these configs (default A B C); C needs a verifier weight")
+    ap.add_argument("--modes", nargs="+", default=None, help="only these modes, e.g. s1->s2 s2->s1 (default all four)")
     ap.add_argument("--no-verify", action="store_true", help="skip config C")
     ap.add_argument("--eval-id", default=None)
     ap.add_argument("--n-boot", type=int, default=1000)
@@ -520,24 +682,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--strict-jaccard", type=float, default=P.STRICT_JACCARD)
     ap.add_argument("--limit", type=int, default=None, help="debug: evaluate only the first N valid rows")
     a = ap.parse_args(argv)
-    if not (a.frozen_run_id or a.ft_run_id or a.concat_run_id):
+    runs = {"frozen": _run_ids(a.frozen_run_id), "ft": _run_ids(a.ft_run_id), "concat": _run_ids(a.concat_run_id)}
+    if not any(runs.values()):
         ap.error("give --frozen-run-id, --ft-run-id and/or --concat-run-id")
+    modes = parse_modes(a.modes) if a.modes else None   # validates early
+    configs = tuple(dict.fromkeys(a.configs)) if a.configs else None
     settings, logger = _common.init("evaluate_reben")
     log = logger.info
-    data = load_reben_data(Path(a.data_dir), a.limit, concat=bool(a.concat_run_id))
+    data = load_reben_data(Path(a.data_dir), a.limit, concat=bool(runs["concat"]))
     log("loaded %d evaluable patches (%d rows of the kernel output not usable)", len(data.meta), data.n_dropped)
-    heads: dict[str, dict[str, Any]] = {}
-    if a.frozen_run_id:
-        heads["frozen"] = load_heads(settings, "frozen", a.frozen_run_id, a.frozen_encoder, a.frozen_verifier_json, a.no_verify, log)
-    if a.ft_run_id:
-        heads["ft"] = load_heads(settings, "ft", a.ft_run_id, a.ft_encoder, a.ft_verifier_json, a.no_verify, log)
-    if a.concat_run_id:
-        heads["concat"] = load_heads(settings, "concat", a.concat_run_id, a.concat_encoder, a.concat_verifier_json, a.no_verify, log)
-    eval_id = a.eval_id or f"reben_test_{a.concat_run_id or a.ft_run_id or a.frozen_run_id}"
+    heads: dict[str, Any] = {}
+    for k in MODEL_KEYS:
+        if not runs[k]:
+            continue
+        hs = load_head_runs(settings, k, runs[k], getattr(a, f"{k}_encoder"), getattr(a, f"{k}_verifier_json"), a.no_verify, log,
+                            getattr(a, f"verifier_weight_{k}"))
+        heads[k] = hs if len(hs) > 1 else hs[0]     # a single run keeps the single-seed report format
+    first = next(runs[k][0] for k in ("concat", "ft", "frozen") if runs[k])
+    n_seeds = max(len(v) for v in runs.values())
+    eval_id = a.eval_id or f"reben_test_{first}" + (f"_{n_seeds}seeds" if n_seeds > 1 else "")
     if not eval_id.startswith("reben_test_"):
         eval_id = "reben_test_" + eval_id
     report = build_reben_report(data=data, heads=heads, eval_id=eval_id, n_boot=a.n_boot, seed=a.seed, chunk=a.chunk,
-                                strict_jaccard=a.strict_jaccard, log=lambda m: log(m))
+                                strict_jaccard=a.strict_jaccard, log=lambda m: log(m), configs=configs, modes=modes)
     out = eval_dir(settings) / eval_id
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

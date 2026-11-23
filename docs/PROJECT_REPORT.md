@@ -366,7 +366,16 @@ Source: "Latency (CPU)" of `croma_concat_frozen_ft_v1/report.md`: 100 queries, d
 | cached_feature_to_results | 1.4224 | 1.3720 | 1.7759 |
 | with_encoder_forward | not measured | not measured | not measured |
 
-The encoder forward pass is not part of the latency number (reported null). The only encoder cost on record is the batch feature-extraction throughput on the 2-core laptop CPU: 4.425 patches/s (S1) and 2.013 patches/s (S2) for the fine-tuned CROMA-base (`backend/artifacts/features/croma_concat_frozen_ft/meta.json`, `last_run_throughput`). That is a throughput under a loaded machine, not a query latency. Live queries by patch id use cached features.
+The encoder forward pass is not part of the latency number above (reported null). It was measured separately in `backend/artifacts/reports/latency_v1.md` (`scripts/measure_latency.py`, n = 30 timed queries after 3 warm-up, batch 1, live model with both encoders, 8k gallery, idle laptop):
+
+| stage (4 threads) | median (ms) | P90 (ms) |
+|---|---|---|
+| encode S1 upload (both encoders + heads) | 617 | 896 |
+| encode S2 upload | 989 | 1,203 |
+| search (8k gallery) | 2.4 | 2.9 |
+| dataset-patch query, end to end (cached embedding) | 3.6 | 4.0 |
+
+Model load takes 10.9 s once. With 2 threads S1 encoding is 582 ms and S2 1,057 ms. The encoder is over 99 % of upload latency. Live queries by patch id use cached features.
 
 ### 6.8 Second benchmark: reBEN official test split
 
@@ -405,7 +414,9 @@ Sources: `backend/artifacts/eval/reben_test_croma_concat_frozen_ft_heads_s0_2026
 - Correction to section 6.1: on the 800-patch BEN-GE gallery the combined model matched frozen's pair R@10 (0.950 vs 0.956). On the 20,000-patch gallery the gap is real, 0.535 vs 0.602 with disjoint CIs. The combined model keeps about 99 % of the fine-tuned semantic precision (0.713 vs 0.718) but not all of frozen's pair recall.
 - Verification trades pair recall for semantics at large gallery size: B to C lowers S1→S2 pair R@10 from 0.671 to 0.602 (frozen), 0.379 to 0.304 (fine-tuned) and 0.691 to 0.535 (combined) while strict P@10 rises by 0.06 to 0.09. Without verification the combined model has the best pair R@10 of all (0.691 [0.685, 0.698]). The weight was tuned on an 800-patch val gallery and 1.5 is too strong at this scale (see Future work).
 
-**Limitations of this benchmark.** One head seed per model (seed 0), so no seed variability is reported here. The fine-tuned encoder was trained on reBEN train patches (same archive, different patches, plus residual spatial autocorrelation), so its semantic gain is partly in-domain. Config C uses candidate ground-truth labels (limitation 3). Any-shared-label precision is near ceiling (0.97 to 0.99 against chance 0.554) and uninformative here; recall@10 is tiny by construction. The cloud/shadow and seasonal-snow slices are **empty** (0 queries): the reBEN test metadata contains no flagged patches, so robustness to cloud and snow is not measured by this benchmark. Rare classes are noisy (Beaches, dunes and sands n = 7, Coastal wetlands n = 15; per-class table in `report.md`).
+**Multi-seed check** (`backend/artifacts/eval/reben_test_ms3_{frozen,ft,concat}`, 3 head seeds, same weights, configs B and C, cross-modal only). S1→S2 pair R@10, B / C, mean ± std: frozen 0.674 ± 0.003 / 0.620 ± 0.018, fine-tuned 0.376 ± 0.014 / 0.301 ± 0.007, combined 0.690 ± 0.005 / 0.549 ± 0.015. The seed-0 conclusions hold.
+
+**Limitations of this benchmark.** Strict metrics are from head seed 0 only (pair recall has 3 seeds). The fine-tuned encoder was trained on reBEN train patches (same archive, different patches, plus residual spatial autocorrelation), so its semantic gain is partly in-domain. Config C uses candidate ground-truth labels (limitation 3). Any-shared-label precision is near ceiling (0.97 to 0.99 against chance 0.554) and uninformative here; recall@10 is tiny by construction. The cloud/shadow and seasonal-snow slices are **empty** (0 queries): the reBEN test metadata contains no flagged patches, so robustness to cloud and snow is not measured by this benchmark. Rare classes are noisy (Beaches, dunes and sands n = 7, Coastal wetlands n = 15; per-class table in `report.md`).
 
 ### 6.9 Visual explanation faithfulness
 
@@ -431,6 +442,22 @@ By pair kind, candidate side (means, no CI): Integrated Gradients deletion 0.197
 - **Console default.** The console defaults to Grad x Input for speed (about 10 s against about 1 min for Integrated Gradients on the laptop CPU) and labels Integrated Gradients as the most faithful. The "about 10 s" and "about a minute" figures and the "Most faithful (tested)" label are the console's own text (`frontend/src/components/search/ExplainPanel.tsx`), not a report number; the measured saliency-only times in the table above are 2.0 s, 59.8 s and 28.8 s per pair side on the evaluation run, and earlier single-call measurements are in `DECISIONS.md` [backend-explain] (Grad x Input 2.8 s, IG(16) 41 s, occlusion 38 s on an s2 side).
 - The "Query side" table in the report is empty (no query-side result was computed in this run), so only the candidate side is reported.
 
+**Larger re-run, explanations_v2** (`backend/artifacts/eval/explanations_v2/report.md`): 90 pairs from 60 test queries (60 true counterparts, 30 top-1 candidates; 30 queries per direction). The protocol is the same as v1, except occlusion uses finer 10 px tiles (`occlusion10`, evaluation only). Runtime 24,074 s over 4 sessions. Candidate side:
+
+| method | deletion AUC | insertion AUC | deletion vs random | insertion vs random |
+|---|---|---|---|---|
+| Grad x Input | 0.347 [0.295, 0.397] | 0.405 [0.364, 0.448] | +0.023 [+0.004, +0.044], p=0.014 | **+0.078** [+0.058, +0.100], p=0.001 |
+| Integrated Gradients | **0.221** [0.167, 0.281] | 0.337 [0.286, 0.389] | **-0.103** [-0.121, -0.082], p=0.001 | +0.010 [-0.007, +0.026], p=0.228 |
+| Occlusion (10 px) | 0.347 [0.300, 0.397] | **0.418** [0.375, 0.462] | +0.023 [-0.017, +0.063], p=0.266 | **+0.091** [+0.056, +0.131], p=0.001 |
+| random | 0.324 | 0.327 | n/a | n/a |
+
+With nearly three times the sample, **no method beats random on both curves**. The v1 claim for Integrated Gradients was a small-sample effect.
+- **Integrated Gradients** is by far the best on deletion, and that result is robust: −0.103, CI well clear of 0. Its insertion advantage is not significant.
+- **Grad x Input** and **occlusion** are the best on insertion. On deletion, Grad x Input is slightly worse than random (p=0.014) and occlusion is indistinguishable from random.
+- Finer occlusion tiles (10 px instead of 20 px) removed occlusion's significant deletion penalty from v1.
+
+The methods capture different things. Integrated Gradients finds the pixels whose removal destroys the match, while Grad x Input and occlusion find the pixels that rebuild it fastest. The console text "Most faithful (tested)" for Integrated Gradients should be softened to "Best on deletion". Keeping Grad x Input as the fast default is defensible (best-equal on insertion, 1.7 s vs 53.5 s), which resolves the SPEC/README default-method inconsistency in favour of the README.
+
 ### 6.10 Natural-language query
 
 Design: `SPEC.md` 7.9; code `backend/app/nlq/`; report `backend/artifacts/reports/nlq_eval.md` (script `backend/scripts/eval_nlq.py`, cases `backend/tests/data/nlq_cases.json`); API `POST /api/v1/nlq/parse` and `POST /api/v1/nlq/search`. A text request becomes a validated plan (target modality, include and exclude classes from the 19 official names, season, one of 10 country boxes, top-k, optional `similar_to_patch_id`, unmatched terms). The plan is executed by the existing pipeline: with `similar_to_patch_id` it is a normal image search with filters, otherwise a **label search** that ranks patches of the target modality by the mean model-predicted probability of the include classes minus the largest predicted probability of an exclude class. Text results carry no calibrated confidence (the console shows "Text query - confidence not calibrated").
@@ -454,7 +481,31 @@ Design: `SPEC.md` 7.10; code `backend/app/upload/`; `POST /api/v1/retrieval/sear
 - **Latency (measured by the TestClient on the busy 2-core laptop, `DECISIONS.md` [backend-upload])**: first request 45 s cold (25 s model load plus 5 s duplicate index); afterwards about 1.3 s per S1 upload and about 2.9 s per 12-band S2 upload (encode 1.2 to 3.0 s). The console says "Encoding on CPU, ~5-10 s" as a conservative note.
 - **Duplicate detection.** The preprocessed array is compared with the cache (hash plus direct comparison); a match returns `matched_dataset_patch_id` and the console highlights it.
 - **Privacy.** Uploaded bytes are processed in memory or a temporary directory and deleted; nothing is written into artifacts or data.
-- **Limitations.** No retrieval-quality evaluation exists for uploads: the only check is that uploading a dataset patch reproduces its index vector and that the counterpart's rank equals the patch-query rank (of 3 patches in 2 directions, 3 at rank 1, 1 at rank 3 and 2 outside the top 50; `DECISIONS.md` [backend-upload]) - a consistency check on 6 cases, not a metric. Imagery that is not Sentinel-1/2 L2A-like or that has different radiometry from the training data is outside what was tested. Same-location exclusion is skipped unless the file has a CRS and geotransform. "Explain match" is not available for uploads. Band order for 12- and 13-band files is assumed, not detected, so a file with the right band count but a different order would be encoded without warning beyond the stated assumption.
+- **Upload evaluation** (`backend/artifacts/upload_eval/upload_eval_n200_s0/report.md`, `scripts/evaluate_upload.py`): 200 TEST patches re-exported as GeoTIFFs (S1 float32 dB, S2 uint16, UTM geotransform) and sent through the upload route. The uploaded embedding equals the index embedding (cosine 1.0000 for all 200). Rank of the true counterpart over the whole 8k gallery by raw cosine: S1 R@1 0.535 [0.47, 0.60], R@10 0.860; S2 R@1 0.565, R@10 0.845 (Wilson CIs). Robustness subset (n = 50): a 4-pixel shift, 0.5 dB Gaussian noise on S1 or a 10 % gain on S2 lower R@10 by 0.04 to 0.14 with overlapping CIs; perturbed uploads correctly no longer match the duplicate detector. Median encode time 505 ms (S1) and 966 ms (S2) on 2 threads. With verification on (weight 1.5) R@10 drops by 0.02 to 0.08 (section 6.12).
+- **Limitations.** Imagery that is not Sentinel-1/2 L2A-like or that has different radiometry from the training data is outside what was tested. Same-location exclusion is skipped unless the file has a CRS and geotransform. "Explain match" is not available for uploads. Band order for 12- and 13-band files is assumed, not detected, so a file with the right band count but a different order would be encoded without warning beyond the stated assumption.
+
+### 6.12 Follow-up experiments: verification weight, predicted labels, score fusion, per-class v4
+
+Details and sources: `VALIDATION_REPORT.md` section 9.
+
+**Verification weight re-tuned on a larger gallery** (`backend/artifacts/eval/verifier_gallery_<run>/`): 800 VAL queries against a 7,200-patch VAL+TRAIN gallery, balanced objective. New weights: frozen 0.5 (was 1.0), fine-tuned 0.5 (was 0.75), combined 0.75 (was 1.5). For the combined model on that gallery, weight 1.5 gives pair R@10 0.732 and strict mAP@10 0.524; weight 0.75 gives 0.799 and 0.492. **Confirmed on the 20k reBEN gallery** (`backend/artifacts/eval/reben_test_retuned_w`, config C, seed 0): the combined model's S1→S2 pair R@10 rises from 0.535 to 0.624 and R@1 from 0.244 to 0.315, while strict P@10 moves from 0.713 to 0.702. Frozen goes from 0.602 to 0.651 pair R@10. The combined model's new weight is **live since 2026-11-23** (index `croma_concat_v2`, same embeddings and heads, confidence refit; `croma_concat_v1` kept for rollback).
+
+**Predicted candidate labels (config C′)** (`*_predlabels_v1`, 3 seeds). Combined model, S1→S2 strict mAP@10: B 0.415, C (catalogue labels) 0.509, C′ (predicted labels) 0.434; pair R@10 0.971 / 0.948 / 0.968. About three quarters of the verification gain depends on the candidates' ground-truth labels (limitation 3).
+
+**Score fusion** (`backend/artifacts/eval/fusion_frozen_ft_heads_v1`): similarity = α·cos(frozen heads) + (1−α)·cos(fine-tuned heads), α and weight tuned jointly on VAL (α = 0.5, weight 0.75). TEST, config C, seed 0 with CIs:
+
+| S1→S2 | frozen | combined (live) | **fusion** |
+|---|---|---|---|
+| exact-pair R@1 | 0.724 | 0.659 | **0.731** [0.700, 0.760] |
+| exact-pair R@10 | 0.956 | 0.950 | 0.960 |
+| strict P@10 | 0.525 | 0.588 | 0.583 |
+| strict mAP@10 | 0.450 | 0.522 | 0.514 |
+
+Fusion matches frozen on exact-pair recall and keeps about 99 % of the combined model's semantic precision. For comparison, the combined model re-tuned with the same objective (`concat_heads_r1obj_v1`, weight 1.0) reaches R@1 0.713 and strict P@10 0.572. Fusion is not yet tested on the 20k reBEN gallery.
+
+**LoRA fine-tune (Kaggle run v2, rank 16)** (`backend/artifacts/eval/croma_reben_lora_v2_heads_v1`, 3 seeds, TEST config C, seed 0): S1→S2 exact-pair R@1 0.585, R@10 0.930, strict P@10 0.554, strict mAP@10 0.477. It sits between frozen (0.724 / 0.956 / 0.525) and the full fine-tune (0.419 / 0.850 / 0.589). LoRA protects location matching but gains only about half the semantic improvement, so it is dominated by score fusion and was not adopted (`VALIDATION_REPORT.md` §9.8).
+
+**Per-class and significance, regenerated for the current models** (`backend/artifacts/reports/results_analysis_v4/`): fine-tuned and combined beat frozen on strict metrics in all four modes (paired bootstrap p = 0.002); combined vs fine-tuned is mostly not significant. Fine-tuning helps most for Agro-forestry (+0.13 S1→S2 strict P@10), Permanent crops (+0.10), Broad-leaved forest and Pastures (+0.07 to +0.08). It hurts pair recall most for Marine waters (0.836 → 0.618), Agro-forestry and Moors; the combined model restores them.
 
 ## 7. Failure analysis
 
@@ -471,35 +522,35 @@ Sources: `backend/artifacts/reports/results_analysis.md` section 3 (config C, in
 
 1. **Europe only, small dataset.** BEN-GE-8K covers Europe (BigEarthNet region), 800 test patches; results do not transfer to other regions or to scenes with different cloud, snow or season statistics without further testing. CIs are bootstrap over 800 queries only.
 2. **Label noise and a coarse label space.** BigEarthNet labels are derived from CORINE, are multi-label and contain errors (section 3). Any shared label is a loose criterion (base rate 0.50), strict Jaccard >= 0.5 is stricter but still label-based, not human-judged relevance.
-3. **Verification uses candidate ground-truth labels.** Configuration C scores a candidate with its catalogue labels and then the evaluation judges relevance with the same labels. The C gains in strict mAP are therefore optimistic relative to a deployment in which candidate labels are unknown. A and B do not use candidate labels. This is stated in `DECISIONS.md` ([ml-train-eval] verification definition); no evaluation without candidate labels exists. The live gallery for the API is all 8,000 patches, which includes train patches, whereas the evaluation gallery is the test split only.
-4. **Fine-tuning artefacts.** The fine-tuned encoder trades exact-location matching for semantic precision (section 6.1). The S1-clipping parity fix (`DECISIONS.md` [verifier]) is in `kaggle/reben_finetune.py`, but the stale copy `kaggle/_push/kernel/reben_finetune.py` lacks it, and the repository does not record which version produced the epoch-8 weights; if it was the unfixed one, the encoder saw unclipped S1 in training while the backend cache is clipped. This has not been checked or measured. The model was trained with reBEN normalisation stats, not BEN-GE stats. reBEN contains neighbouring patches of the same scenes, so reBEN validation recall is mildly pessimistic (`kaggle/README.md`). The leakage guard is built by name match plus reconstructed positions within 1.3 km (accurate below 1 m); residual leakage beyond 1.3 km (spatial autocorrelation) is not excluded.
+3. **Verification uses candidate ground-truth labels.** Configuration C scores a candidate with its catalogue labels and then the evaluation judges relevance with the same labels. The C gains in strict mAP are therefore optimistic relative to a deployment in which candidate labels are unknown. A and B do not use candidate labels. This is stated in `DECISIONS.md` ([ml-train-eval] verification definition). Measured with predicted candidate labels (config C′, section 6.12), about three quarters of the gain disappears (combined S1→S2 strict mAP@10 0.509 → 0.434, against 0.415 without verification). The live gallery for the API is all 8,000 patches, which includes train patches, whereas the evaluation gallery is the test split only.
+4. **Fine-tuning artefacts.** The fine-tuned encoder trades exact-location matching for semantic precision (section 6.1). The S1-clipping parity fix (`DECISIONS.md` [verifier]) is in `kaggle/reben_finetune.py`, but the stale copy `kaggle/_push/kernel/reben_finetune.py` lacks it, The source of the epoch-8 run, pulled back from Kaggle, contains the fix (`kaggle/PROVENANCE_ep8.md`), so the weights very likely used clipped S1. This is not proven by a hash of the code that ran. The model was trained with reBEN normalisation stats, not BEN-GE stats. reBEN contains neighbouring patches of the same scenes, so reBEN validation recall is mildly pessimistic (`kaggle/README.md`). The leakage guard is built by name match plus reconstructed positions within 1.3 km (accurate below 1 m); residual leakage beyond 1.3 km (spatial autocorrelation) is not excluded.
 5. **Band B03.** One patch lacks B03 and is S1-only.
 6. **ERA5 and WorldCover/DEM unused.** WorldCover is misaligned by about 1.5 km, DEM is excluded, ERA5 is unvalidated and coarse, so no auxiliary context contributes to retrieval, verification or confidence.
 7. **Same-modal heads negative result.** The alignment heads, trained for cross-modal alignment, degrade same-modal retrieval relative to frozen embeddings (section 6.3, significance in 6.4); recovery relies on verification (limitation 3).
 8. **Calibration scope.** ECE is reported for any-shared-label relevance with a base rate of 0.949; it says little about calibration of strict relevance or of exact-pair correctness, and low-confidence bins contain few samples.
-9. **Per-class and significance tables are from the earlier v3 setup** (before the label-mapping fix); per-class figures were not regenerated for the live model.
-10. **Latency of the headline table excludes the encoder forward pass** (section 6.7). Upload queries, which need it, were measured separately and only as a few TestClient timings (section 6.11); there is no upload retrieval-quality evaluation.
-11. **Explanation evidence is small.** Faithfulness was measured on 33 pairs from 20 queries with wide CIs, candidate side only (section 6.9); only Integrated Gradients beats random on both curves, occlusion is worse than random on deletion, and there is no user study of whether the maps help people. IG used 32 steps in the evaluation, which is still an approximation.
+9. **Per-class tables in section 6.5 are from the earlier v3 setup**; they were regenerated for the current frozen, fine-tuned and combined models in `results_analysis_v4` (section 6.12).
+10. **Upload evaluation uses re-exported dataset patches** (section 6.11): it shows the upload path is consistent and robust to small perturbations, but imagery from outside the dataset (other processors, other regions) is untested.
+11. **Explanation evidence is mixed.** On 90 pairs from 60 queries (explanations_v2, candidate side only), no method beats a random map on both deletion and insertion. Integrated Gradients wins on deletion; Grad x Input and occlusion win on insertion (section 6.9). The v1 result (33 pairs) was a small-sample effect. There is no user study of whether the maps help people, and IG with 32 steps is an approximation.
 12. **Natural-language query.** The keyword parser's 30/30 is a development-set score on sentences written with the parser, not a generalisation estimate; the LLM parser (`claude-opus-5-5`) has never been run against the API (no key configured) and has no measured accuracy; the cost per query is an estimate from a price table (section 6.10).
-13. **Second benchmark.** reBEN test results use one head seed, no cloud or snow slice (empty), and a fine-tuned encoder partly in-domain (section 6.8).
+13. **Second benchmark.** reBEN strict metrics use one head seed (pair recall has 3), no cloud or snow slice (empty), and a fine-tuned encoder partly in-domain (section 6.8). The re-tuned weights were confirmed on reBEN (section 6.12); score fusion has not been evaluated there.
 14. **Single hardware setting**: all measurements on one 2-core / 4-thread laptop CPU (the reports list 4 logical cores).
 
 ## 9. Future work
 
-- Re-tune the verification weight for large galleries (on reBEN it costs 0.07–0.16 pair R@10), e.g. on a held-out reBEN validation subset.
-- Extend the faithfulness evaluation (section 6.9; 33 pairs from 20 queries, wide CIs) to more pairs, the query side, and a pixel-level occlusion variant, ideally on a GPU where Integrated Gradients is fast enough to be the console default.
+- Put score fusion (section 6.12) into the live model and upload path, after confirming it on the 20k reBEN gallery.
+- Extend the faithfulness evaluation (section 6.9; 90 pairs) to the query side and to other metrics (e.g. ROAD, which avoids out-of-distribution deletion artefacts), ideally on a GPU, and run a small user study.
 - Run the LLM parser against the real API on a held-out set of sentences not written by the parser's author, and measure its latency, token usage and agreement with the keyword parser.
-- Evaluate verification without candidate labels (predicted candidate labels from the head) to remove the circularity in limitation 3, and report calibration for strict relevance.
-- Establish which script version produced the epoch-8 weights and, if needed, re-train with the clipping fix and quantify its effect; try LoRA (supported by the script, `--lora-r 16`) and a lower unfreeze depth to protect exact-pair recall.
-- Tune a combined objective that keeps R@1 while gaining semantic precision, and regenerate per-class and paired-significance analyses for the live model and for frozen vs fine-tuned vs combined.
+- Improve the label head so that verification with predicted labels (C′) keeps more of the C gain, and report calibration for strict relevance.
+- Try score fusion of frozen and LoRA heads, or a fine-tuning objective with an explicit exact-pair term, since LoRA alone (section 6.12) did not beat fusion.
 - Extend beyond Europe and beyond label-based relevance (expert-judged relevance sets), add region, season and cloud stratified reporting.
-- Measure the encoder forward latency systematically (uploads are supported but only spot-timed) and evaluate upload retrieval quality, for example on re-exported dataset patches and on imagery from outside the dataset.
+- Evaluate uploads on imagery from outside the dataset (other processing chains and regions).
 - The only LLM in the product is the query planner. A broader agentic layer (a planner choosing among all existing tools) could be built and compared on the same protocol, if the project wants to support that claim.
 
 ## 10. Data, licences and citations
 
-- **BEN-GE-8K**: cite as in the project footer, Mommert et al., IGARSS 2023 (the footer entry is flagged "verify before submission" in `DECISIONS.md` [frontend-foundation]; the exact reference and dataset licence must be checked against the source before submission).
-- **BigEarthNet v2.0 / reBEN** (fine-tuning data, Zenodo record 10891137, version 2.0.0): licence CDLA-Permissive-1.0 as probed from the record (`kaggle/README.md`). Cite the reBEN paper (Clasen et al., 2024; reference to be verified before submission) and BigEarthNet v1 (Sumbul et al., 2019).
+- **BEN-GE-8K**: Mommert et al., IGARSS 2023; dataset Zenodo DOI 10.5281/zenodo.8121208, licence CC-BY-4.0 (checked in `docs/CITATIONS_CHECK.md`).
+- **BigEarthNet v2.0 / reBEN** (fine-tuning data, Zenodo record 10891137, version 2.0.0): licence CDLA-Permissive-1.0 as probed from the record (`kaggle/README.md`). Cite the reBEN paper as Clasen et al., IGARSS **2025** (not 2024; `docs/CITATIONS_CHECK.md`) and BigEarthNet v1 (Sumbul et al., 2019).
+- **Copernicus attribution** is required in the report and the console: "Contains modified Copernicus Sentinel data [year]".
 - **CROMA** (Fuller, Millard, Green, NeurIPS 2023; weights `antofuller/CROMA` on Hugging Face): MIT licence, copyright 2023 Anthony Fuller; the licence text is in `backend/app/models/CROMA_LICENSE`.
 - Sentinel-1 and Sentinel-2 data are Copernicus products; the dataset is used read-only and the raw data is not redistributed in this repository (`.gitignore` excludes `data/`, `models/`, `backend/artifacts/`).
 - Integrated Gradients (Sundararajan et al., 2017), Grad x Input, occlusion and the deletion/insertion metric (Petsiuk et al., RISE, 2018) are cited in the explanation design (`SPEC.md` 7.8); citation details to be verified before submission.

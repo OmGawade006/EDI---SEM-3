@@ -1,7 +1,7 @@
-﻿.root { position: fixed; inset: 0; z-index: 75; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px; box-sizing: border-box; }
+﻿.root { position: fixed; inset: 0; z-index: 75; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); place-items: center; padding: 16px; box-sizing: border-box; }
 .scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.78); }
 .panel {
-  position: relative; box-sizing: border-box; width: min(1120px, calc(100vw - 2 * var(--side-margin, var(--margin, 32px)))); max-width: 100%; min-width: 0; max-height: 100%; display: flex; flex-direction: column;
+  position: relative; box-sizing: border-box; width: min(1120px, calc(100vw - 2 * var(--side-margin, var(--margin, 32px)))); max-width: 100%; min-width: 0; max-height: 100%; min-height: 0; display: flex; flex-direction: column;
   background: var(--bg); border: 1px solid var(--hairline);
 }
 .header {
@@ -16,7 +16,7 @@
 .close kbd { font: inherit; opacity: 0.56; }
 .close:focus-visible, .segBtn:focus-visible, .retry:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 
-.scroll { box-sizing: border-box; min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 18px var(--margin) 32px; display: grid; gap: 16px; align-content: start; }
+.scroll { box-sizing: border-box; min-width: 0; min-height: 0; flex: 1 1 auto; grid-template-columns: minmax(0, 1fr); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 18px var(--margin) 32px; display: grid; gap: 16px; align-content: start; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
 .seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--hairline); }
 .segBtn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; color: var(--muted); border-right: 1px solid var(--hairline); transition: background var(--dur-fast), color var(--dur-fast); }

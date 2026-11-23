@@ -102,7 +102,7 @@ Frontend type-check and build: `npm --prefix D:\edi-retrieval\frontend run build
 |---|---|---|
 | `POST /retrieval/search` | search by archive patch id and modality | cached features; ~1.4 ms mean from cached features to results on the evaluation run (`docs/PROJECT_REPORT.md` 6.7) |
 | `POST /retrieval/search/upload` | search by uploaded GeoTIFF(s) (multipart: `files`, `target_modality`, `top_k`, optional `filters`/`options`) | 1 to 13 `.tif`/`.tiff` files, <= 20 MB each; multi-band (2 = S1 VV,VH; 12 or 13 = S2) or per-band files named `_VV`/`_VH`/`_B01`..`_B12`/`_B8A`; compressed (LZW/DEFLATE) files need `imagecodecs`; 422 `UNSUPPORTED_IMAGE` with a readable reason otherwise. About 45 s on the first request (model load), then about 1.3 s (S1) to 2.9 s (12-band S2) on the dev laptop (`DECISIONS.md` [backend-upload]) |
-| `POST /explain` | saliency maps for a query/candidate pair; `method` = `gradxinput`, `integrated_gradients`, `occlusion` | CPU only; Grad x Input is the console default (about 10 s), Integrated Gradients is the most faithful in the test (about 1 min) |
+| `POST /explain` | saliency maps for a query/candidate pair; `method` = `gradxinput`, `integrated_gradients`, `occlusion` | CPU only; Grad x Input is the console default (about 10 s), Integrated Gradients is best on the deletion test but not the insertion test (about 1 min; `docs/PROJECT_REPORT.md` 6.9) |
 | `POST /nlq/parse` | text (1..300 chars) to an editable query plan | `parser` is `llm` or `keyword`; `fallback_reason` explains a fallback |
 | `POST /nlq/search` | run a (possibly edited) plan | label search over predicted class probabilities, or image search if the plan names a patch; returns the same result cards plus a trace |
 | `GET /evaluation`, `GET /metadata` | newest eval report (and `explanations` faithfulness block), component status | |
@@ -184,7 +184,7 @@ Set-Location D:\edi-retrieval\backend
 & $py scripts\train_heads.py --encoder croma_base_reben_ft_ep8 --seeds 0 1 2
 ```
 
-The live model is the concatenation of the L2-normalised frozen and fine-tuned embeddings (`artifacts\features\croma_concat_frozen_ft`, 1536-d, heads run `croma_concat_frozen_ft_heads_*_20261122T045054`, index `croma_concat_v1`).
+The live model is the concatenation of the L2-normalised frozen and fine-tuned embeddings (`artifacts\features\croma_concat_frozen_ft`, 1536-d, heads run `croma_concat_frozen_ft_heads_*_20261122T045054`). The active index is `croma_concat_v2`: the same embeddings and heads as `croma_concat_v1`, with the gallery-tuned verification weight 0.75 (`VALIDATION_REPORT.md` §9.1). `croma_concat_v1` (weight 1.5) is kept for rollback.
 There is **no committed script that writes that feature directory**; the same construction is implemented in `build_concat_embeddings` in `backend\scripts\evaluate_reben.py` and documented in the directory's `meta.json`.
 Once it exists, `train_heads.py --encoder croma_concat_frozen_ft`, `evaluate.py` and `build_index.py` work as above.
 
@@ -231,12 +231,12 @@ Built and measured (BEN-GE-8K, grouped_v1 test, 800 patches; numbers in `docs/PR
 
 Caveats you should know before quoting numbers:
 
-- Semantic verification scores candidates with their catalogue labels, which are also the evaluation's relevance labels, so configuration C is optimistic relative to a deployment without candidate labels.
-- The headline retrieval latency excludes the encoder forward pass; uploads (which need it) are implemented and spot-timed only (about 1.3 to 2.9 s warm).
-- Saliency explanations were tested (`backend/artifacts/eval/explanations_v1/report.md`, 33 pairs from 20 queries, wide CIs): Integrated Gradients beats a random map on both deletion (-0.109 AUC, p=0.001) and insertion (+0.032, p=0.03); occlusion is best on insertion but worse than random on deletion (coarse 20 px tiles); Grad x Input beats random on insertion only. No user study.
-- The reBEN test benchmark (20,000 pairs, seed 0 heads only, no cloud/snow slices because the split has none flagged; `VALIDATION_REPORT.md` §8): on that larger gallery the combined model loses some exact-pair recall versus frozen (S1->S2 R@10 0.535 vs 0.602), and verification costs pair recall (combined 0.691 without it).
+- Semantic verification scores candidates with their catalogue labels, which are also the evaluation's relevance labels, so configuration C is optimistic. With predicted candidate labels (config C′) about three quarters of the gain disappears (combined S1->S2 strict mAP@10 0.509 -> 0.434, vs 0.415 without verification; `VALIDATION_REPORT.md` §9.2).
+- Measured latency (`backend/artifacts/reports/latency_v1.md`): patch queries about 4 ms; uploads about 0.6 s (S1) and 1.0 s (S2) median, almost all of it the encoder.
+- The live console uses the gallery-tuned verification weight 0.75 (index `croma_concat_v2`; on the 20k reBEN gallery it lifts S1->S2 pair R@10 from 0.535 to 0.624 for -0.011 strict P@10). The headline table above is for weight 1.5 on the 800-patch test gallery. Score fusion of the frozen and fine-tuned heads (exact-pair R@1 0.731) is evaluated but not live (`VALIDATION_REPORT.md` §9).
+- Saliency explanations were tested on 90 pairs from 60 queries (`backend/artifacts/eval/explanations_v2/report.md`). No method beats a random map on both curves. Integrated Gradients is clearly best on deletion (-0.103 AUC vs random, p=0.001) but not on insertion. Grad x Input (+0.078) and 10 px occlusion (+0.091) beat random on insertion, not on deletion. The smaller v1 run (33 pairs) had suggested IG wins both, which did not hold up. No user study.
+- The reBEN test benchmark (20,000 pairs, pair recall confirmed over 3 head seeds, no cloud/snow slices because the split has none flagged; `VALIDATION_REPORT.md` §8): on that larger gallery the combined model loses some exact-pair recall versus frozen (S1->S2 R@10 0.535 vs 0.602), and verification costs pair recall (combined 0.691 without it).
 - The natural-language keyword parser's 30/30 is a development-set score; keyword label-search P@10 is 0.688 against a base rate of 0.205 (`backend/artifacts/reports/nlq_eval.md`). The LLM parser is implemented but unevaluated (no API key).
-- Upload queries have no retrieval-quality evaluation, only consistency checks and timings (`docs/PROJECT_REPORT.md` 6.11).
-- Per-class and paired-significance tables in the report come from the earlier v3 setup (before the label-mapping fix).
-- Whether the Kaggle run that produced the epoch-8 weights used the S1-clipping fix is not recorded (`DECISIONS.md` [verifier]).
+- Upload queries were evaluated on 200 re-exported test patches (R@10 0.86 / 0.85 on the 8k gallery, robust to small shifts and noise), not on imagery from outside the dataset (`docs/PROJECT_REPORT.md` 6.11).
+- The S1-clipping fix was very likely in the epoch-8 run (the kernel source contains it), but this is not proven by a hash (`kaggle/PROVENANCE_ep8.md`).
 - Europe-only data, label noise (example in the report), one 2-core CPU laptop for all measurements.

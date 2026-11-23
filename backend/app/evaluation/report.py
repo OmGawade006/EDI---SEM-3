@@ -19,8 +19,14 @@ report.json schema (``schema_version`` 1) -- directly usable for ``GET /api/v1/e
       "seeds": {"run_ids": [...], "headline_metrics": {"<q>-><t>/<name>": {"mean","std","n"}}} | null,
       "latency": {...} | null,
       "verifier": {"weight","tuned_on":"val","grid":[{"weight","val_map@10"}]} | null,
-      "protocol": {...}, "notes": [str]
+      "verifier_predicted": {...same keys as verifier, "config":"C'","candidate_labels":"predicted"}  # optional
+      "protocol": {..., "verify_labels": "catalog"|"catalog+predicted"|null}, "notes": [str]
     }
+
+Optional config ``C'`` (``verify_labels="predicted"``, appended to ``ablation``): semantic verification where the
+candidate labels are the label head's predictions instead of the catalogue labels (C is circular because the
+catalogue labels are also the relevance labels). ``seeds.ablation_metrics`` (only with C') holds per-config
+mean/std over seeds. All additions are optional keys; existing keys are unchanged.
 
 Metric names: ``pair_recall@{1,5,10}``, ``pair_mrr`` (cross-modal exact pair) and, for every mode,
 ``precision@{5,10,20}``, ``recall@{5,10,20}``, ``f1@{5,10,20}``, ``map@{5,10,20}``, ``ndcg@10``, the same
@@ -51,7 +57,10 @@ CONFIG_LABELS = {
     "A": "Frozen encoder embeddings (no heads)",
     "B": "A + trained alignment heads",
     "C": "B + semantic verification (label head, weight tuned on VAL)",
+    "C'": "B + semantic verification with PREDICTED candidate labels (label head on query AND candidate; "
+          "no candidate ground truth; weight tuned on VAL)",
 }
+PRED_CONFIG_ID = "C'"
 SUMMARY_KEYS = ("pair_recall@10", "pair_mrr", "precision@10", "recall@10", "map@10", "ndcg@10")
 STRICT_KEYS = ("base_rate", "strict_base_rate", "strict_precision@10", "strict_recall@10", "strict_f1@10", "strict_map@10")
 RELEVANCE_SENTENCE = (
@@ -124,10 +133,16 @@ def summarize(res: P.ModeResult, n_boot: int, seed: int) -> dict[str, dict[str, 
 
 def run_modes(
     fs: FeatureSet, split: str, emb: dict[str, np.ndarray], probs: dict[str, np.ndarray] | None = None,
-    weight: float | None = None, strict_jaccard: float = P.STRICT_JACCARD,
+    weight: float | None = None, strict_jaccard: float = P.STRICT_JACCARD, verify_labels: str = "catalog",
 ) -> dict[tuple[str, str], P.ModeResult]:
-    return {(q, t): P.evaluate_mode(fs, q, t, split, emb, probs, weight, strict_jaccard=strict_jaccard)
+    return {(q, t): P.evaluate_mode(fs, q, t, split, emb, probs, weight, strict_jaccard=strict_jaccard,
+                                    verify_labels=verify_labels)
             for q, t in P.MODES}
+
+
+def _label_kw(verify_labels: str) -> dict[str, str]:
+    """Only pass ``verify_labels`` when it differs from the default (keeps run_modes call shape unchanged)."""
+    return {} if verify_labels == "catalog" else {"verify_labels": verify_labels}
 
 
 def grid_edge_warning(weight: float, grid: tuple[float, ...] | list[float]) -> str | None:
@@ -170,7 +185,7 @@ def select_weight(table: list[dict[str, float]], objective: str = "balanced") ->
 
 def tune_weight(
     fs: FeatureSet, emb: dict[str, np.ndarray], probs: dict[str, np.ndarray], grid: tuple[float, ...] = WEIGHT_GRID,
-    objective: str = "balanced", strict_jaccard: float = P.STRICT_JACCARD,
+    objective: str = "balanced", strict_jaccard: float = P.STRICT_JACCARD, verify_labels: str = "catalog",
 ) -> tuple[float, list[dict[str, float]]]:
     """Pick the verification weight on VAL only (TEST is never touched); ties -> smaller weight.
 
@@ -181,7 +196,7 @@ def tune_weight(
         raise ValueError(f"unknown weight objective {objective!r}; choose from {WEIGHT_OBJECTIVES}")
     table = []
     for w in grid:
-        res = list(run_modes(fs, "val", emb, probs, w, strict_jaccard).values())
+        res = list(run_modes(fs, "val", emb, probs, w, strict_jaccard, **_label_kw(verify_labels)).values())
         smap = P.semantic_mean_for_tuning(res, "strict_map@10")
         prec = _pair_mean(res, "pair_recall@10")
         lmap = P.semantic_mean_for_tuning(res, "map@10")
@@ -222,8 +237,16 @@ def build_report(
     fixed_weight: float | None = None,
     strict_jaccard: float = P.STRICT_JACCARD,
     weight_objective: str = "balanced",
+    verify_labels: str = "catalog",
 ) -> tuple[dict[str, Any], ConfidenceBundle, dict[str, Any] | None]:
-    """Compute ablations A/B/C on the test split, tune/fit on val, and return (report, confidence, verifier)."""
+    """Compute ablations A/B/C on the test split, tune/fit on val, and return (report, confidence, verifier).
+
+    ``verify_labels="predicted"`` additionally computes config C' (verification with the label head's
+    predictions for the candidates instead of their catalogue labels; its own weight is tuned on VAL with the
+    same objective/grid as C). A, B, C, the headline (C), the confidence model and ``verifier`` are unchanged;
+    C' is appended to ``ablation`` and its tuning is in ``report["verifier_predicted"]``."""
+    if verify_labels not in P.VERIFY_LABEL_SOURCES:
+        raise ValueError(f"unknown verify_labels {verify_labels!r}; choose from {P.VERIFY_LABEL_SOURCES}")
     notes: list[str] = [
         "All numbers are computed on the held-out test split with the code in app/evaluation; nothing is estimated.",
         "Semantic relevance (any shared label) = shares >= 1 BigEarthNet-19 label (labels are the catalog's; the 43->19 mapping is unverified).",
@@ -233,6 +256,10 @@ def build_report(
     res_a = run_modes(fs, test_split, frozen_emb, strict_jaccard=strict_jaccard)
     ablation = [{"id": "A", "label": CONFIG_LABELS["A"], "results": res_a}]
     verifier: dict[str, Any] | None = None
+    verifier_pred: dict[str, Any] | None = None
+    if heads is None and verify_labels == "predicted":
+        notes.append(f"verify_labels=predicted requested but this is a frozen-only report (no label head): "
+                     f"config {PRED_CONFIG_ID} not computed.")
     if heads is not None:
         emb_h, probs_h = heads
         res_b = run_modes(fs, test_split, emb_h, strict_jaccard=strict_jaccard)
@@ -248,6 +275,28 @@ def build_report(
         ablation.append({"id": "C", "label": CONFIG_LABELS["C"], "results": res_c})
         verifier = {"weight": w, "tuned_on": "val", "grid": grid, "rerank_depth": DEFAULT_RERANK_DEPTH,
                     "objective": OBJECTIVE_FORMULAS[weight_objective], "objective_name": weight_objective}
+        if verify_labels == "predicted":
+            if fixed_weight is None:
+                w_p, grid_p = tune_weight(fs, emb_h, probs_h, objective=weight_objective, strict_jaccard=strict_jaccard,
+                                          verify_labels="predicted")
+                warn = grid_edge_warning(w_p, [g["weight"] for g in grid_p])
+                if warn:
+                    notes.append(f"[config {PRED_CONFIG_ID}] {warn}")
+            else:
+                w_p, grid_p = fixed_weight, []
+            res_cp = run_modes(fs, test_split, emb_h, probs_h, w_p, strict_jaccard, verify_labels="predicted")
+            ablation.append({"id": PRED_CONFIG_ID, "label": CONFIG_LABELS[PRED_CONFIG_ID], "results": res_cp})
+            verifier_pred = {
+                "config": PRED_CONFIG_ID, "weight": w_p, "tuned_on": "val", "grid": grid_p,
+                "rerank_depth": DEFAULT_RERANK_DEPTH, "objective": OBJECTIVE_FORMULAS[weight_objective],
+                "objective_name": weight_objective, "candidate_labels": "predicted",
+                "pred_label_threshold": P.PRED_LABEL_THRESHOLD,
+            }
+            notes.append(
+                f"Config C uses the candidates' catalogue labels in the verifier; these are also the relevance labels, so C's "
+                f"semantic metrics are optimistic (circular). Config {PRED_CONFIG_ID} replaces them with the label head's "
+                f"prediction for each candidate in its own modality (p >= {P.PRED_LABEL_THRESHOLD}, top-1 kept if none), so no "
+                f"candidate ground truth enters the ranking. Its weight ({w_p}) is tuned on VAL with the same objective and grid.")
         val_plain = run_modes(fs, val_split, emb_h)
         val_sem = run_modes(fs, val_split, emb_h, probs_h, w)
         bundle = fit_bundle(pooled_confidence_rows(val_plain), pooled_confidence_rows(val_sem))
@@ -290,6 +339,7 @@ def build_report(
         "weight_objective": ({"name": weight_objective, "formula": OBJECTIVE_FORMULAS[weight_objective], "split": val_split,
                               "strict_jaccard": strict_jaccard}
                              if heads is not None and fixed_weight is None else None),
+        "verify_labels": ("catalog+predicted" if verifier_pred is not None else "catalog") if heads is not None else None,
         "rank_ties": "rank = 1 + number of strictly higher scores",
         "confidence_fit": f"logistic regression on {val_split}, top-{P.CONFIDENCE_TOP_K} candidates pooled over the 4 modes; ECE on {test_split}, 15 bins",
     }
@@ -300,6 +350,8 @@ def build_report(
         "confidence": conf, "seeds": None, "latency": latency, "verifier": verifier, "protocol": protocol,
         "notes": notes,
     }
+    if verifier_pred is not None:
+        report["verifier_predicted"] = verifier_pred
     return report, bundle, verifier
 
 
@@ -317,10 +369,37 @@ def aggregate_seeds(reports: list[dict[str, Any]]) -> dict[str, Any]:
     """mean/std over the headline metrics of several reports (one per seed)."""
     keys = sorted({k for r in reports for k in headline_values(r)})
     vals = [headline_values(r) for r in reports]
-    return {
+    out: dict[str, Any] = {
         "run_ids": [r["run_id"] for r in reports],
         "headline_metrics": {k: M.mean_std([v.get(k) for v in vals if k in v]) for k in keys},
     }
+    if any(row["id"] == PRED_CONFIG_ID for r in reports for row in r.get("ablation", [])):
+        out["ablation_metrics"] = ablation_seed_metrics(reports)
+    return out
+
+
+def ablation_seed_metrics(reports: list[dict[str, Any]], keys: tuple[str, ...] = SUMMARY_KEYS + STRICT_KEYS) -> dict[str, Any]:
+    """{config_id: {"<q>-><t>/<metric>": {mean, std, n}}} over seeds for the summary/strict metrics of every
+    ablation config (added only when config C' is present, so C vs C' can be compared across seeds)."""
+    ids: list[str] = []
+    for r in reports:
+        for row in r.get("ablation", []):
+            if row["id"] not in ids:
+                ids.append(row["id"])
+    out: dict[str, Any] = {}
+    for cid in ids:
+        per: dict[str, list[float]] = {}
+        for r in reports:
+            row = next((x for x in r.get("ablation", []) if x["id"] == cid), None)
+            if row is None:
+                continue
+            for q, t in P.MODES:
+                for k in keys:
+                    v = row["metrics"].get(f"{mode_key(q, t)}/{k}")
+                    if v and v.get("value") is not None:
+                        per.setdefault(f"{mode_key(q, t)}/{k}", []).append(float(v["value"]))
+        out[cid] = {k: M.mean_std(v) for k, v in per.items()}
+    return out
 
 
 def _fmt(v: dict[str, float | None] | None) -> str:
@@ -398,9 +477,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     else:
         L.append("Not available.")
     L.append("")
-    v = report.get("verifier")
-    if v:
-        L.append("## Semantic verification weight (tuned on VAL)")
+    def f4(x: Any) -> str:
+        return "n/a" if x is None or x != x else f"{x:.4f}"
+
+    def grid_table(v: dict[str, Any], title: str) -> None:
+        L.append(title)
         L.append("")
         L.append(f"Selected weight: **{v['weight']}**")
         L.append("")
@@ -408,15 +489,19 @@ def render_markdown(report: dict[str, Any]) -> str:
         L.append("")
         L.append("| weight | val strict mAP@10 (4 modes) | val pair recall@10 (2 cross modes) | val loose mAP@10 | objective | |")
         L.append("|---|---|---|---|---|---|")
-
-        def f4(x: Any) -> str:
-            return "n/a" if x is None or x != x else f"{x:.4f}"
-
         for g in v["grid"]:
             mark = "**selected**" if g["weight"] == v["weight"] else ""
             L.append(f"| {g['weight']} | {f4(g.get('val_strict_map@10'))} | {f4(g.get('val_pair_recall@10'))} | "
                      f"{f4(g.get('val_map@10'))} | {f4(g.get('objective'))} | {mark} |")
         L.append("")
+
+    v = report.get("verifier")
+    if v:
+        grid_table(v, "## Semantic verification weight (tuned on VAL)")
+    vp = report.get("verifier_predicted")
+    if vp:
+        grid_table(vp, f"## Semantic verification weight, config {vp.get('config', PRED_CONFIG_ID)} "
+                       "(predicted candidate labels, tuned on VAL)")
     s = report.get("seeds")
     if s:
         L.append(f"## Seeds ({len(s['run_ids'])}): " + ", ".join(s["run_ids"]))
@@ -427,6 +512,24 @@ def render_markdown(report: dict[str, Any]) -> str:
             if d["mean"] is not None:
                 L.append(f"| {k} | {d['mean']:.4f} | {d['std']:.4f} | {d['n']} |")
         L.append("")
+        am = s.get("ablation_metrics")
+        if am:
+            L.append("### Ablation configs over seeds (mean +- std)")
+            L.append("")
+            cids = list(am)
+            L.append("| metric | " + " | ".join(cids) + " |")
+            L.append("|---|" + "---|" * len(cids))
+            for q, t in P.MODES:
+                for k in ("pair_recall@10", "map@10", "strict_map@10"):
+                    key = f"{mode_key(q, t)}/{k}"
+                    if not any(key in am[c] for c in cids):
+                        continue
+                    cells = []
+                    for c in cids:
+                        d = am[c].get(key)
+                        cells.append("n/a" if not d or d["mean"] is None else f"{d['mean']:.4f} +- {d['std']:.4f} (n={d['n']})")
+                    L.append(f"| {key} | " + " | ".join(cells) + " |")
+            L.append("")
     lat = report.get("latency")
     if lat:
         L.append("## Latency (CPU)")

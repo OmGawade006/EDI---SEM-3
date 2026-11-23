@@ -10,6 +10,7 @@ from PIL import Image
 
 from app.core.config import Settings
 from app.main import create_app
+from app.services.previews import PREVIEW_RENDER_VERSION
 from tests.conftest import P_NESTED, P_NOB03, P_NORMAL, P_NORMAL_S1
 
 API = "/api/v1"
@@ -163,7 +164,7 @@ def test_preview_png(client: TestClient, settings: Settings, modality: str, vari
     assert r.headers["content-type"] == "image/png"
     assert r.headers["cache-control"] == "public, max-age=86400"
     assert Image.open(io.BytesIO(r.content)).size == (128, 128)
-    cached = settings.previews_dir / modality / variant / f"{P_NORMAL}_128.png"
+    cached = settings.previews_dir / PREVIEW_RENDER_VERSION / modality / variant / f"{P_NORMAL}_128.png"
     assert cached.is_file() and cached.read_bytes() == r.content
     # second request is served from disk and is byte-identical
     assert client.get(f"{API}/patches/{P_NORMAL}/preview.png",

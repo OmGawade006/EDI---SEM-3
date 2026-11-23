@@ -4,6 +4,9 @@ Usage (from backend/):
     python scripts/evaluate.py --frozen croma_base                      # ablation A only
     python scripts/evaluate.py --run-id <run_id> [<run_id2> <run_id3>]  # A, B, C; first run id is primary,
                                                                         # extra ids only add mean/std over seeds
+    python scripts/evaluate.py --run-id <ids...> --verify-labels predicted --eval-id <new_id>
+        # also config C': verifier uses the label head's PREDICTED candidate labels (no candidate ground truth)
+    --limit N  keeps N random patches per split (smoke tests only)
 Writes artifacts/eval/<id>/{report.json, report.md, confidence.json, verifier.json}
 (<id> = first run id, or frozen_<encoder>; override with --eval-id).
 The verification weight is tuned on VAL and the confidence model is fitted on VAL; TEST is only scored.
@@ -60,6 +63,23 @@ def measure_latency(fs: FeatureSet, model: AlignmentModel | None, emb: dict[str,
     }
 
 
+def limit_splits(fs: FeatureSet, limit: int | None, seed: int = 0) -> FeatureSet:
+    """SMOKE TESTS ONLY: keep a random ``limit`` patches per split (train/val/test); the others get split ''
+    so they leave every gallery and query set. Returns ``fs`` unchanged when ``limit`` is falsy."""
+    if not limit:
+        return fs
+    import dataclasses
+
+    rng = np.random.default_rng(seed)
+    split = fs.split.copy()
+    for s in ("train", "val", "test"):
+        rows = np.flatnonzero(fs.split == s)
+        if len(rows) > limit:
+            drop = rng.permutation(rows)[limit:]
+            split[drop] = ""
+    return dataclasses.replace(fs, split=split)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
@@ -73,19 +93,25 @@ def main() -> int:
     ap.add_argument("--weight-objective", choices=R.WEIGHT_OBJECTIVES, default="balanced",
                     help="VAL-only criterion for the verification weight: balanced = 0.5*strict mAP@10 (4 modes) + "
                          "0.5*pair recall@10 (cross modes); loose_map = old behaviour (val mAP@10, any shared label)")
+    ap.add_argument("--verify-labels", choices=P.VERIFY_LABEL_SOURCES, default="catalog",
+                    help="catalog (default) = A/B/C exactly as before; predicted = also compute config C': verification "
+                         "with the label head's PREDICTED candidate labels instead of the catalogue labels (no candidate "
+                         "ground truth in the ranking), weight tuned on VAL like C. Headline stays C.")
     ap.add_argument("--no-latency", action="store_true")
+    ap.add_argument("--limit", type=int, default=None,
+                    help="SMOKE ONLY: keep this many random patches per split (numbers are not comparable to full runs)")
     args = ap.parse_args()
 
     settings, log = _common.init("evaluate")
     reports = []
     primary = None
     if args.frozen:
-        fs = load_feature_set(settings, args.frozen)
+        fs = limit_splits(load_feature_set(settings, args.frozen), args.limit)
         frozen = frozen_embeddings(fs)
         lat = None if args.no_latency else measure_latency(fs, None, frozen)
         report, bundle, verifier = R.build_report(
             fs=fs, run_id=f"frozen_{args.frozen}", frozen_emb=frozen, heads=None, n_boot=args.n_boot, seed=args.seed, latency=lat,
-            strict_jaccard=args.strict_jaccard, weight_objective=args.weight_objective)
+            strict_jaccard=args.strict_jaccard, weight_objective=args.weight_objective, verify_labels=args.verify_labels)
         primary = (report, bundle, verifier)
         reports.append(report)
     else:
@@ -93,7 +119,7 @@ def main() -> int:
         for i, rid in enumerate(args.run_id):
             model, cfg = load_run(settings, rid)
             if fs is None:
-                fs = load_feature_set(settings, cfg["encoder"])
+                fs = limit_splits(load_feature_set(settings, cfg["encoder"]), args.limit)
                 frozen = frozen_embeddings(fs)
             elif cfg["encoder"] != fs.encoder:
                 raise SystemExit(f"run {rid} uses encoder {cfg['encoder']}, expected {fs.encoder}")
@@ -103,11 +129,15 @@ def main() -> int:
             log.info("evaluating %s (%s)", rid, "primary" if first else "seed only, no bootstrap")
             out = R.build_report(fs=fs, run_id=rid, frozen_emb=frozen, heads=heads,
                                  n_boot=args.n_boot if first else 0, seed=args.seed, latency=lat,
-                                 strict_jaccard=args.strict_jaccard, weight_objective=args.weight_objective)
+                                 strict_jaccard=args.strict_jaccard, weight_objective=args.weight_objective,
+                                 verify_labels=args.verify_labels)
             reports.append(out[0])
             if first:
                 primary = out
     report, bundle, verifier = primary
+    if args.limit:
+        report["notes"].insert(0, f"SMOKE RUN: --limit {args.limit} patches per split; numbers are NOT comparable to full runs.")
+        report["protocol"]["smoke_limit_per_split"] = args.limit
     if len(reports) > 1:
         report["seeds"] = R.aggregate_seeds(reports)
     eval_id = args.eval_id or report["run_id"]
@@ -117,10 +147,17 @@ def main() -> int:
     (out_dir / "report.md").write_text(R.render_markdown(report), encoding="utf-8")
     bundle.save(out_dir / "confidence.json")
     if verifier is not None:
-        (out_dir / "verifier.json").write_text(json.dumps({"weight": verifier["weight"], "tuned_on": "val",
-                                                                "objective": verifier.get("objective_name")}), encoding="utf-8")
+        vj = {"weight": verifier["weight"], "tuned_on": "val", "objective": verifier.get("objective_name")}
+        if report.get("verifier_predicted"):
+            # extra key only; build_index reads "weight" (config C, catalogue labels, what the live engine does)
+            vj["weight_predicted_labels"] = report["verifier_predicted"]["weight"]
+        (out_dir / "verifier.json").write_text(json.dumps(vj), encoding="utf-8")
     log.info("wrote %s", out_dir)
-    print(json.dumps({"eval_id": eval_id, "dir": str(out_dir), "headline_config": report["headline_config"]}))
+    summary = {"eval_id": eval_id, "dir": str(out_dir), "headline_config": report["headline_config"]}
+    if report.get("verifier_predicted"):
+        summary["weight_C"] = verifier["weight"]
+        summary["weight_C_pred"] = report["verifier_predicted"]["weight"]
+    print(json.dumps(summary))
     return 0
 
 

@@ -18,6 +18,7 @@ from app.core.errors import AppError
 from app.preprocessing.quicklook import VALID_SIZES, VALID_VARIANTS, render_preview
 
 _lock = threading.Lock()
+PREVIEW_RENDER_VERSION = "fixed_v2"
 
 
 def validate_preview_request(modality: str, variant: str, size: int) -> None:
@@ -34,7 +35,8 @@ def validate_preview_request(modality: str, variant: str, size: int) -> None:
 
 
 def preview_cache_path(settings: Settings, patch_id: str, modality: str, variant: str, size: int) -> Path:
-    return settings.previews_dir / modality / variant / f"{patch_id}_{size}.png"
+    # "fixed_v2": fixed shared display ranges; PNGs from the old per-image stretch are never served again.
+    return settings.previews_dir / PREVIEW_RENDER_VERSION / modality / variant / f"{patch_id}_{size}.png"
 
 
 def get_preview_png(

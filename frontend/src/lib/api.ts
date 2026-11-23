@@ -80,7 +80,8 @@ export const getPatch = (patchId: string, signal?: AbortSignal) =>
 export function previewUrl(
   patchId: string, modality: ModalityId, variant: PreviewVariant, size: PreviewSize = 256,
 ): string {
-  const qs = new URLSearchParams({ modality, variant, size: String(size) });
+  // `r` busts the browser cache (max-age 1 day) when the backend changes how previews are drawn.
+  const qs = new URLSearchParams({ modality, variant, size: String(size), r: '2' });
   return `${API_BASE}/patches/${encodeURIComponent(patchId)}/preview.png?${qs.toString()}`;
 }
 

@@ -125,6 +125,8 @@ def main() -> None:
     ap.add_argument("--examples", type=int, default=3, help="example PNG grids for the first N true pairs")
     ap.add_argument("--time-budget-min", type=float, default=None, help="stop after this many minutes (resume later)")
     ap.add_argument("--force", action="store_true", help="discard an existing run directory with a different config")
+    ap.add_argument("--partial-report", action="store_true",
+                    help="when the run is not finished, still write report_partial.json/md from the pairs done so far")
     args = ap.parse_args()
 
     settings, log = _common.init("eval_explanations")
@@ -165,7 +167,14 @@ def main() -> None:
     model = LiveModel.load(paths, threads=args.threads)
     t_start = time.perf_counter()
     sess_pairs = 0
+    # Process the two directions alternately (by rank within direction) so that a budget-limited, partial run
+    # is balanced; pair indices (and file names) are unchanged.
+    rank: dict[str, int] = {}
     for p in pairs:
+        rank[p["q_mod"]] = rank.get(p["q_mod"], -1) if p["kind"] != "true" else rank.get(p["q_mod"], -1) + 1
+        p["_rank"] = rank[p["q_mod"]]
+    todo = sorted(pairs, key=lambda p: (p["_rank"], p["q_mod"], p["index"]))
+    for p in todo:
         pf = out / "pairs" / f"pair_{p['index']:04d}.json"
         ex = out / "examples" / f"example_{p['index']:04d}.png"
         need_example = p["kind"] == "true" and p["index"] < 2 * args.examples and not ex.is_file()
@@ -196,9 +205,11 @@ def main() -> None:
     _common.write_json(prog, {"total_s": prev["total_s"] + sess_s, "sessions": prev["sessions"] + 1,
                               "pairs_done": len(done), "pairs_total": len(pairs)})
     prev = json.loads(prog.read_text(encoding="utf-8"))
-    if len(done) < len(pairs):
+    complete = len(done) >= len(pairs)
+    if not complete:
         print(f"progress: {len(done)}/{len(pairs)} pairs done in {out}; re-run to resume (no report.json yet)")
-        return
+        if not args.partial_report or len(done) < 2:
+            return
 
     rows = aggregate(done, methods, n_boot=args.n_boot, seed=args.seed)
     n_by_kind = {k: sum(1 for d in done if d["kind"] == k) for k in ("true", "top1")}
@@ -219,7 +230,7 @@ def main() -> None:
     report = {
         "run_id": run_id, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "hardware": hardware_string() + f", torch threads {args.threads}", "encoder": "croma_concat_frozen_ft",
-        "index_version": paths.index_version, "heads_run": paths.run_id, "complete": True,
+        "index_version": paths.index_version, "heads_run": paths.run_id, "complete": complete,
         "n_pairs": len(done), "n_queries": len({(d["query"], d["q_mod"]) for d in done}),
         "n_pairs_by_kind": n_by_kind, "n_queries_by_direction": {k: len(v) for k, v in dirs.items()},
         "runtime": {"total_s": prev["total_s"], "sessions": prev["sessions"], "per_pair_s_mean": float(np.mean(sec)),
@@ -228,15 +239,22 @@ def main() -> None:
             "deletion_insertion": f"{args.faith_steps} steps of {100 / args.faith_steps:g} % of the 14,400 pixels, "
                                   "pixels ordered by saliency (largest first), one side perturbed at a time",
             "baseline": "per-band train-mean image",
-            "methods": f"gradxinput; integrated_gradients ({args.ig_steps} midpoint steps); occlusion (20 px, stride 20); random",
+            "methods": "; ".join({"gradxinput": "gradxinput",
+                                   "integrated_gradients": f"integrated_gradients ({args.ig_steps} midpoint steps)",
+                                   "occlusion": "occlusion (20 px, stride 20)",
+                                   "occlusion10": "occlusion10 (10 px, stride 10; evaluation-only finer variant)",
+                                   "random": "random"}.get(m, m) for m in methods),
             "statistics": f"mean over pairs, {args.n_boot}-resample percentile bootstrap over queries (95 % CI), seed {args.seed}",
             "sides": sides, "seed": args.seed,
         },
         "methods": rows, "notes": notes,
     }
-    _common.write_json(out / "report.json", report)
-    write_markdown(report, out / "report.md")
-    print(f"wrote {out / 'report.json'}")
+    stem = "report" if complete else "report_partial"
+    if not complete:
+        report["notes"].insert(0, f"PARTIAL: {len(done)} of {len(pairs)} planned pairs finished; not the final report.")
+    _common.write_json(out / f"{stem}.json", report)
+    write_markdown(report, out / f"{stem}.md")
+    print(f"wrote {out / (stem + '.json')}")
 
 
 if __name__ == "__main__":

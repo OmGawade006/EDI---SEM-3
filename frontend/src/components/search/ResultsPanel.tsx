@@ -46,7 +46,7 @@ export default function ResultsPanel({ state, onRetry }: Props) {
 
           {state.kind === 'loading' && (
             <div className={s.loading} aria-label="Running retrieval">
-              <p className={clsx('t-mono', s.loadingLabel)}>Running retrievalâ€¦</p>
+              <p className={clsx('t-mono', s.loadingLabel)}>Running retrieval…</p>
               {state.upload && <p className={clsx('t-mono', s.loadingLabel)}>Encoding on CPU, ~5–10 s</p>}
               {Array.from({ length: 3 }, (_, i) => (
                 <div key={i} className={s.skel}>
@@ -59,7 +59,7 @@ export default function ResultsPanel({ state, onRetry }: Props) {
 
           {state.kind === 'error' && state.error.code === 'INDEX_NOT_BUILT' && (
             <div className={s.stack}>
-              <EmptyState eyebrow="503 Â· INDEX_NOT_BUILT" title="No index yet â€” the encoder hasn't been trained.">
+              <EmptyState eyebrow="503 · INDEX_NOT_BUILT" title="No index yet — the encoder hasn't been trained.">
                 <p>
                   The request was valid and passed validation, but no retrieval index has been built, so there are
                   no matches to show. Nothing is simulated.
@@ -78,7 +78,7 @@ export default function ResultsPanel({ state, onRetry }: Props) {
           {state.kind === 'error' && state.error.code !== 'INDEX_NOT_BUILT' && state.error.code !== 'NETWORK' && (
             <div className={s.stack}>
               <EmptyState
-                eyebrow={`${state.error.status || 'Error'} Â· ${state.error.code}`}
+                eyebrow={`${state.error.status || 'Error'} · ${state.error.code}`}
                 title={state.error.code === 'NOT_IMPLEMENTED' ? 'Not implemented yet.' : 'Retrieval failed.'}
                 motif={false}
               >
@@ -93,11 +93,11 @@ export default function ResultsPanel({ state, onRetry }: Props) {
             <div className={s.stack}>
               <header className={s.summary}>
                 <p className={clsx('t-mono', s.mode)}>
-                  {MODALITY_SHORT[state.data.query.modality]} â†’ {MODALITY_SHORT[state.data.target_modality]} Â·{' '}
+                  {MODALITY_SHORT[state.data.query.modality]} → {MODALITY_SHORT[state.data.target_modality]} ·{' '}
                   {state.data.mode === 'cross_modal' ? 'cross-modal' : 'same-modal'}
                 </p>
                 <p className={clsx('t-mono', s.count)}>
-                  {state.data.results.length} result{state.data.results.length === 1 ? '' : 's'} Â· index {state.data.index.version}
+                  {state.data.results.length} result{state.data.results.length === 1 ? '' : 's'} · index {state.data.index.version}
                 </p>
               </header>
               {state.data.results.length === 0 ? (

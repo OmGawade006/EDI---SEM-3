@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 from app.explainability import faithfulness as faith
 from app.explainability import render, saliency
 from app.explainability.model import ExplainerPaths, LiveModel, PatchStore
-from app.preprocessing.quicklook import percentile_stretch
+from app.preprocessing.quicklook import display_array
 
 log = get_logger("edi.explain")
 
@@ -34,10 +34,9 @@ def cache_preview(raw: np.ndarray, modality: str, size: int = render.OUT_SIZE) -
     """Quick-look rebuilt from the cache array (same band recipe as app.preprocessing.quicklook)."""
     if modality == "s1":
         vv, vh = raw[0], raw[1]
-        chans = [vv, vh, vv - vh]
+        arr = display_array([vv, vh, vv - vh], "s1", "composite")
     else:  # cache order B01,B02,B03,B04,...: RGB = B04, B03, B02
-        chans = [raw[3], raw[2], raw[1]]
-    arr = (np.stack([percentile_stretch(c) for c in chans], -1) * 255.0 + 0.5).astype(np.uint8)
+        arr = display_array([raw[3], raw[2], raw[1]], "s2", "rgb")
     return Image.fromarray(arr, "RGB").resize((size, size), Image.Resampling.BICUBIC)
 
 

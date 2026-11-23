@@ -33,6 +33,23 @@ def test_stretch_constant_image():
     assert quicklook.percentile_stretch(np.full((4, 4), 5.0)).max() == 0.0
 
 
+def test_fixed_display_keeps_uniform_water_uniform():
+    # Dark, nearly uniform sea: per-image stretching turned this noise into full-contrast colour static.
+    rng = np.random.default_rng(0)
+    sea = [rng.normal(m, 5.0, (120, 120)) for m in (300.0, 450.0, 600.0)]  # B04, B03, B02 reflectance x 1e4
+    arr = quicklook.display_array(sea, "s2", "rgb")
+    assert arr.dtype == np.uint8 and arr.shape == (120, 120, 3)
+    assert arr.std(axis=(0, 1)).max() < 4  # noise stays a few grey levels, not 0-255
+    assert arr.mean() < 128  # water renders dark
+    # same input value -> same output in every patch (no per-image dependence)
+    a = quicklook.display_array([np.full((4, 4), 1000.0)] * 3, "s2", "rgb")
+    b = quicklook.display_array([np.array([[1000.0, 0.0], [5000.0, 1000.0]])] * 3, "s2", "rgb")
+    assert a[0, 0, 0] == b[0, 0, 0] == b[1, 1, 0]
+    s1 = quicklook.display_array([np.full((2, 2), -25.0), np.full((2, 2), np.nan), np.full((2, 2), 20.0)],
+                                 "s1", "composite")
+    assert (s1[..., 0] == 0).all() and (s1[..., 1] == 0).all() and (s1[..., 2] == 255).all()
+
+
 def test_cache_resume_and_norm_stats(tmp_path):
     layout = CacheLayout(tmp_path / "cache")
     ids = [f"p{i}" for i in range(4)]

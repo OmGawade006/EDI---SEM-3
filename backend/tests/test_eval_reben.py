@@ -303,3 +303,106 @@ def test_real_verifier_json_found_for_the_three_run_ids():
         if vj is None:
             pytest.skip("local eval artifacts not present")
         assert json.loads(vj.read_text())["weight"] == w
+
+
+def _mk_model(seed, in_dim):
+    import torch
+
+    torch.manual_seed(seed)
+    m = AlignmentModel(HeadConfig(in_dim=in_dim, hidden_dim=12, out_dim=8))
+    m.eval()
+    return m
+
+
+def test_parse_modes():
+    assert ER.parse_modes(None) == list(P.MODES)
+    assert ER.parse_modes(["s2->s1", "s1->s2"]) == [m for m in P.MODES if m in {("s1", "s2"), ("s2", "s1")}]
+    assert ER.parse_modes(["s1-s1"]) == [("s1", "s1")]
+    with pytest.raises(SystemExit):
+        ER.parse_modes(["s1->s3"])
+
+
+def test_multi_seed_mean_std_and_subsets(tmp_path):
+    data = _data(tmp_path)
+    for e in ("frozen", "ft"):
+        for m in ("s1", "s2"):
+            np.save(tmp_path / f"embeddings_{e}_{m}.npy", data.emb[e][m].astype(np.float16))
+    data.meta.to_parquet(tmp_path / "meta.parquet", index=False)
+    mk = lambda s, w: {"model": _mk_model(s, D), "encoder": "croma_base_reben_ft_ep8", "run_id": f"r_s{s}", "weight": w, "verifier_src": "v"}  # noqa: E731
+    heads = {"ft": [mk(0, 1.0), mk(1, 1.0), mk(2, 1.0)]}
+    rep = ER.build_reben_report(data=data, heads=heads, eval_id="reben_test_ms", n_boot=10, chunk=32)
+    json.dumps(rep)
+    enc = rep["encoders"]["ft"]
+    assert enc["run_ids"] == ["r_s0", "r_s1", "r_s2"] and enc["run_id"] == "r_s0"
+    ms = {a["id"]: a for a in enc["multi_seed"]["ablation"]}
+    assert set(ms) == {"A", "B", "C"} and ms["A"]["n_seeds"] == 1 and ms["B"]["n_seeds"] == 3
+    key = "s1->s2/pair_mrr"
+    vals = [next(a for a in s["ablation"] if a["id"] == "B")["metrics"][key]["value"] for s in enc["multi_seed"]["per_seed"]]
+    assert ms["B"]["metrics"][key]["values"] == vals
+    assert ms["B"]["metrics"][key]["mean"] == pytest.approx(np.mean(vals))
+    assert ms["B"]["metrics"][key]["std"] == pytest.approx(np.std(vals, ddof=1)) and ms["B"]["metrics"][key]["std"] > 0
+    assert ms["A"]["metrics"][key]["std"] == 0.0 and ms["A"]["seed_independent"]
+    # seed 0 of the multi-seed run == the single-seed run
+    single = ER.build_reben_report(data=data, heads={"ft": heads["ft"][0]}, eval_id="reben_test_s", n_boot=10, chunk=32)
+    assert single["encoders"]["ft"]["ablation"][1]["metrics"][key] == enc["ablation"][1]["metrics"][key]   # seed 0 == single-seed B
+    assert "multi_seed" not in single["encoders"]["ft"] and "ONE training run" in "\n".join(single["notes"])
+    md = ER.render_markdown(rep)
+    assert "Multi-seed summary" in md and "±" in md and "SEVERAL training runs" in md and "r_s2" in md
+    # subsets: configs B,C and two modes only
+    sub = ER.build_reben_report(data=data, heads=heads, eval_id="reben_test_sub", n_boot=10, chunk=32, configs=("B", "C"), modes=["s1->s2", "s2->s1"])
+    se = sub["encoders"]["ft"]
+    assert [a["id"] for a in se["ablation"]] == ["B", "C"] and sub["protocol"]["modes"] == ["s1->s2", "s2->s1"]
+    assert {k.split("/")[0] for k in se["ablation"][0]["metrics"]} == {"s1->s2", "s2->s1"}
+    assert [a["id"] for a in se["multi_seed"]["ablation"]] == ["B", "C"] and all(a["n_seeds"] == 3 for a in se["multi_seed"]["ablation"])
+    md2 = ER.render_markdown(sub)
+    assert "s1->s1" not in md2.split("## Notes")[0] and "Subset run" in md2
+    only_a = ER.build_reben_report(data=data, heads=heads, eval_id="reben_test_a", n_boot=0, chunk=32, configs=("A",), modes=["s1->s2"])
+    assert [a["id"] for a in only_a["encoders"]["ft"]["ablation"]] == ["A"] and "multi_seed" not in only_a["encoders"]["ft"]
+
+
+def test_load_head_runs_override_and_weight_reuse(tmp_path, monkeypatch):
+    import app.training.runs as runs
+
+    model = _model(0)
+    monkeypatch.setattr(runs, "load_run", lambda settings, rid: (model, {"encoder": "croma_base"}))
+    st = SimpleNamespace(artifacts_dir=tmp_path)
+    ev = tmp_path / "eval" / "e0"
+    ev.mkdir(parents=True)
+    (ev / "report.json").write_text(json.dumps({"run_id": "a_s0"}))
+    (ev / "verifier.json").write_text(json.dumps({"weight": 1.0, "tuned_on": "val"}))
+    logs = []
+    hs = ER.load_head_runs(st, "frozen", ["a_s0", "a_s1", "a_s2"], "croma_base", None, False, logs.append)
+    assert [h["weight"] for h in hs] == [1.0, 1.0, 1.0] and "reused" in hs[1]["verifier_src"] and not any("skipped" in l for l in logs)
+    hs = ER.load_head_runs(st, "frozen", ["a_s0", "a_s1"], "croma_base", None, False, logs.append, weight_override=2.5)
+    assert [h["weight"] for h in hs] == [2.5, 2.5] and "override" in hs[0]["verifier_src"]
+    hs = ER.load_head_runs(st, "frozen", ["a_s0", "a_s1"], "croma_base", None, True, logs.append, weight_override=2.5)
+    assert [h["weight"] for h in hs] == [None, None]                         # --no-verify wins
+    assert ER._run_ids(["a,b", "c"]) == ["a", "b", "c"]
+
+
+def test_cli_smoke_multi_seed_with_overrides(tmp_path, monkeypatch):
+    import app.training.runs as runs
+
+    meta = make_meta(60)
+    rng = np.random.default_rng(4)
+    for e in ("frozen", "ft"):
+        for m in ("s1", "s2"):
+            np.save(tmp_path / f"embeddings_{e}_{m}.npy", rng.normal(size=(60, D)).astype(np.float16))
+    meta.to_parquet(tmp_path / "meta.parquet", index=False)
+    models = {f"r_s{i}": _mk_model(i, D) for i in range(3)}
+    monkeypatch.setattr(runs, "load_run", lambda settings, rid: (models[rid], {"encoder": "croma_base"}))
+    st = SimpleNamespace(artifacts_dir=tmp_path / "art")
+    (tmp_path / "art").mkdir()
+    monkeypatch.setattr(ER._common, "init", lambda name: (st, __import__("logging").getLogger("t")))
+    monkeypatch.setattr(ER, "eval_dir", lambda s: tmp_path / "art" / "eval")
+    rc = ER.main(["--data-dir", str(tmp_path), "--frozen-run-id", "r_s0", "r_s1", "r_s2", "--verifier-weight-frozen", "0.5",
+                  "--configs", "B", "C", "--modes", "s1->s2", "--n-boot", "5", "--limit", "50", "--eval-id", "cli"])
+    assert rc == 0
+    rep = json.loads((tmp_path / "art" / "eval" / "reben_test_cli" / "report.json").read_text())
+    enc = rep["encoders"]["frozen"]
+    assert enc["verifier"]["weight"] == 0.5 and rep["protocol"]["n_gallery"] == 50 and len(enc["run_ids"]) == 3
+    assert (tmp_path / "art" / "eval" / "reben_test_cli" / "report.md").read_text(encoding="utf-8").count("±") > 0
+    # single run id keeps the single-seed format
+    ER.main(["--data-dir", str(tmp_path), "--frozen-run-id", "r_s0", "--no-verify", "--configs", "B", "--modes", "s1->s2", "--n-boot", "0", "--eval-id", "one"])
+    one = json.loads((tmp_path / "art" / "eval" / "reben_test_one" / "report.json").read_text())
+    assert "multi_seed" not in one["encoders"]["frozen"] and one["encoders"]["frozen"]["run_id"] == "r_s0"

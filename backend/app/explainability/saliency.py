@@ -17,6 +17,7 @@ import torch
 ScoreFn = Callable[[torch.Tensor], torch.Tensor]
 METHODS = ("gradxinput", "integrated_gradients", "occlusion")
 ALL_METHODS = METHODS + ("random",)
+EVAL_ONLY_METHODS = ("occlusion10",)  # accepted by compute() for the faithfulness evaluation, not offered in the UI
 
 IG_STEPS = 16
 OCCLUSION_PATCH = 20
@@ -97,6 +98,8 @@ def compute(method: str, score_fn: ScoreFn, x: torch.Tensor, baseline: torch.Ten
         return integrated_gradients(score_fn, x, baseline, steps=ig_steps, batch=batch)
     if method == "occlusion":
         return occlusion(score_fn, x, baseline, batch=2 * batch)
+    if method == "occlusion10":  # finer evaluation-only variant: 10 px windows, stride 10 (12 x 12 grid)
+        return occlusion(score_fn, x, baseline, patch=10, stride=10, batch=2 * batch)
     if method == "random":
         return random_map(tuple(x.shape[-2:]), seed)
     raise ValueError(f"unknown method {method!r}; choose from {ALL_METHODS}")

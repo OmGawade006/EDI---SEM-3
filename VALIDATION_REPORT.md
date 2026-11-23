@@ -133,3 +133,133 @@ embeddings from Kaggle kernel `edi-reben-test-embed` (`data/reben_test/run_info.
   informative here; recall@10 is tiny by construction (thousands of relevant items per query). The cloud/shadow
   and seasonal-snow slices are **empty**: the reBEN test split contains no flagged patches. Rare classes are noisy
   (Beaches n = 7, Coastal wetlands n = 15).
+- **Multi-seed check** (`eval/reben_test_ms3_{frozen,ft,concat}`, 3 head seeds, same weights): the single-seed numbers
+  hold. S1→S2 pair R@10, B / C: frozen 0.674 ± 0.003 / 0.620 ± 0.018, fine-tuned 0.376 ± 0.014 / 0.301 ± 0.007,
+  combined 0.690 ± 0.005 / 0.549 ± 0.015. Pair R@1, B / C: frozen 0.385 / 0.318, combined 0.382 / 0.251.
+
+## 9. Follow-up experiments (2026-11-22)
+All on BEN-GE-8K grouped_v1 unless stated. Nothing below was tuned on a test split.
+
+### 9.1 Verification weight re-tuned on a larger gallery
+`eval/verifier_gallery_<run>/` (`scripts/tune_verifier_gallery.py`). Queries: 800 VAL patches; gallery: 7,200 VAL+TRAIN
+patches (9× the old 800-patch gallery; TEST excluded). Balanced objective (½ strict mAP@10 + ½ cross-modal pair R@10).
+
+| model | old weight (800 gallery) | new weight (7,200 gallery) |
+|---|---|---|
+| frozen | 1.0 | **0.5** |
+| fine-tuned | 0.75 | **0.5** |
+| combined (live) | 1.5 | **0.75** |
+
+Combined model on the 7,200 gallery: weight 1.5 → pair R@10 0.732, strict mAP@10 0.524; weight 0.75 → pair R@10
+0.799, strict mAP@10 0.492. A gallery-size-aware weight recovers most of the lost pair recall for a small semantic
+cost, which confirms the §8 diagnosis. Confidence models were refit on the same gallery (`confidence.json`).
+
+**Confirmed on the 20k reBEN gallery** (`eval/reben_test_retuned_w`, seed-0 heads, config C, weights from BEN-GE only):
+
+| S1→S2, reBEN 20k | frozen 1.0 → 0.5 | fine-tuned 0.75 → 0.5 | combined 1.5 → 0.75 |
+|---|---|---|---|
+| exact-pair R@1 | 0.307 → 0.356 | 0.078 → 0.087 | 0.244 → **0.315** |
+| exact-pair R@10 | 0.602 → 0.651 | 0.304 → 0.331 | 0.535 → **0.624** |
+| strict P@10 | 0.659 → 0.645 | 0.718 → 0.712 | 0.713 → 0.702 |
+| strict mAP@10 | 0.584 → 0.564 | 0.657 → 0.645 | 0.653 → 0.633 |
+
+For the combined model, the new weight recovers 0.09 pair R@10 and 0.07 R@1 for a loss of 0.011 strict P@10, and the
+gap to frozen narrows (0.624 vs 0.651).
+**Applied to the live index on 2026-11-23**: index `croma_concat_v2` (same heads and embeddings as `croma_concat_v1`,
+weight 0.75, confidence model refit on the 7,200 gallery), built with
+`build_index.py --run-id croma_concat_frozen_ft_heads_s0_20261122T045054 --version croma_concat_v2 --eval-id verifier_gallery_croma_concat_frozen_ft_heads_s0_20261122T045054`.
+`croma_concat_v1` is kept; to roll back, set `artifacts/index/active.json` to `{"version": "croma_concat_v1"}`.
+
+### 9.2 Verification with predicted labels (config C′)
+`scripts/evaluate.py --verify-labels predicted`; evals `*_predlabels_v1`, 3 seeds. Config C uses each candidate's
+catalogue (ground-truth) labels, which is optimistic for an image uploaded without labels. C′ uses the label head's
+predictions for the candidate instead. Combined model, S1→S2:
+
+| | B (no verification) | C (catalogue labels) | C′ (predicted labels) |
+|---|---|---|---|
+| strict mAP@10 | 0.415 | 0.509 | 0.434 |
+| exact-pair R@10 | 0.971 | 0.948 | 0.968 |
+
+About three quarters of the verification gain disappears when candidate labels are predicted. The headline C numbers
+are therefore an upper bound for unlabeled galleries; C′ is the realistic figure for uploaded imagery.
+
+### 9.3 Score fusion of frozen and fine-tuned heads
+`eval/fusion_frozen_ft_heads_v1` (`scripts/tune_fusion.py`): similarity = α·cos(frozen heads) + (1−α)·cos(fine-tuned
+heads). α and the weight were tuned jointly on VAL (objective ½ strict mAP@10 + ¼ pair R@1 + ¼ pair R@10).
+Selected α = 0.5, weight 0.75. TEST, config C, 3 seeds, seed-0 CIs:
+
+| S1→S2 | frozen | combined (live, w 1.5) | combined re-tuned for R@1 (w 1.0) | **fusion α 0.5** |
+|---|---|---|---|---|
+| exact-pair R@1 | 0.724 | 0.659 | 0.713 | **0.731** [0.700, 0.760] |
+| exact-pair R@10 | 0.956 | 0.950 | 0.965 | 0.960 |
+| strict P@10 | 0.525 | 0.588 | 0.572 | 0.583 |
+| strict mAP@10 | 0.450 | 0.522 | 0.503 | 0.514 |
+
+Fusion matches frozen exact-pair recall (R@1 and R@10) while keeping ≈ 99 % of the combined model's semantic
+precision: the best overall trade-off on BEN-GE. It has not yet been tested on the 20k reBEN gallery.
+
+### 9.4 Per-class analysis v4 (`reports/results_analysis_v4/`)
+Recomputed metrics match the stored reports exactly. Fine-tuned and combined beat frozen on strict metrics in every
+mode (paired bootstrap p = 0.002); combined vs fine-tuned is mostly not significant. On pair R@10 fine-tuned loses
+0.106 to frozen and combined ties frozen. Largest fine-tuning gains: Agro-forestry (+0.13 strict P@10 S1→S2), Permanent
+crops (+0.10), Broad-leaved forest and Pastures (+0.07–0.08). Coastal wetlands stays near zero (n = 10).
+Fine-tuning hurts pair recall most for Marine waters (S1→S2 pair R@10 0.836 → 0.618), Agro-forestry (1.000 → 0.833)
+and Moors/heathland (0.947 → 0.787); the combined model restores all three (0.882, 0.979, 0.960).
+
+### 9.5 Latency (`reports/latency_v1.md`; i3 laptop, 4 logical cores, CPU only, n = 30)
+| stage | median (4 threads) | P90 |
+|---|---|---|
+| encode S1 upload (both encoders + heads) | 617 ms | 896 ms |
+| encode S2 upload | 989 ms | 1,203 ms |
+| search, 8k gallery | 2.4 ms | 2.9 ms |
+| dataset-patch query (cached embedding) | 3.6 ms | 4.0 ms |
+
+Model load is 10.9 s once. Two threads are as fast as four for S1 (582 ms). The encoder is > 99 % of upload latency.
+
+### 9.6 Upload path (`upload_eval/upload_eval_n200_s0/`, 200 TEST patches written as GeoTIFFs)
+- Uploaded embeddings equal the index embeddings (cosine 1.0000): the upload pipeline is consistent with indexing.
+- Exact counterpart against the full 8k gallery (raw cosine): S1 R@1 0.535, R@10 0.860; S2 R@1 0.565, R@10 0.845.
+- Robustness (n = 50): a 4-pixel shift, 0.5 dB S1 noise or a 10 % S2 gain drop R@10 by 0.04–0.14 (CIs overlap). Any
+  perturbation correctly defeats the exact-duplicate detector.
+- With verification on (weight 1.5), R@10 falls by 0.02–0.08, consistent with 9.1.
+
+### 9.7 Provenance and citation checks
+- **Clip fix in the epoch-8 run** (`kaggle/PROVENANCE_ep8.md`): the pulled kernel source contains the S1 clipping fix,
+  so the epoch-8 weights very likely used it. Not proven by a hash of the run's code.
+- **Citations** (`docs/CITATIONS_CHECK.md`):
+  - reBEN is IGARSS **2025**, not 2024.
+  - BEN-GE-8K: Zenodo 10.5281/zenodo.8121208, CC-BY-4.0.
+  - Copernicus attribution is required: "Contains modified Copernicus Sentinel data [year]".
+- **Inconsistency**: SPEC says Integrated Gradients is the default explanation method, while README and the
+  ExplainPanel use Grad×Input. Resolved by 9.9: Grad×Input is a defensible fast default; SPEC should be aligned.
+
+### 9.8 LoRA fine-tune (Kaggle run v2)
+Kernel `edi-croma-reben-finetune-v2`: LoRA rank 16 (alpha 32) on all attention/FFN linears, otherwise the same data
+(120k/10k reBEN, same 23,312-id leakage guard) and objective as §7. Best epoch 8 was chosen by head recall (fixed rule).
+reBEN val head R@10 was 0.616 (10k gallery). Weights `models/croma_reben_lora_v2/` (sha256 `d110a111…`, matches the
+sidecar), features extracted with the reBEN stats, heads trained for 3 seeds (BEN-GE val R@10 0.945–0.952).
+Eval `croma_reben_lora_v2_heads_v1`, TEST, config C, seed-0 CIs:
+
+| S1→S2 | frozen | full fine-tune | **LoRA r16** | combined (live) | fusion |
+|---|---|---|---|---|---|
+| exact-pair R@1 | **0.724** | 0.419 | 0.585 [0.552, 0.618] | 0.659 | **0.731** |
+| exact-pair R@10 | 0.956 | 0.850 | 0.930 [0.911, 0.948] | 0.950 | 0.960 |
+| strict P@10 | 0.525 | **0.589** | 0.554 [0.532, 0.575] | **0.588** | 0.583 |
+| strict mAP@10 | 0.450 | 0.517 | 0.477 | **0.522** | 0.514 |
+
+LoRA protects exact-location matching much better than full fine-tuning (R@10 +0.08, R@1 +0.17), but it also gains
+only about half the semantic improvement (strict P@10 +0.03 over frozen instead of +0.06). It is a middle point on the same
+trade-off curve and is dominated by score fusion of frozen and fully fine-tuned heads. Its large-gallery weight is 0.25.
+Not adopted.
+
+### 9.9 Explanation faithfulness, larger sample (`eval/explanations_v2/`)
+90 pairs from 60 TEST queries, candidate side, live model, 1,000 cluster-bootstrap resamples. Method minus random:
+
+| method | deletion (lower better) | insertion (higher better) |
+|---|---|---|
+| Grad×Input | +0.023 [+0.004, +0.044] (worse) | **+0.078** [+0.058, +0.100] |
+| Integrated Gradients | **−0.103** [−0.121, −0.082] | +0.010 [−0.007, +0.026] (n.s.) |
+| Occlusion, 10 px | +0.023 [−0.017, +0.063] (n.s.) | **+0.091** [+0.056, +0.131] |
+
+No method beats random on both curves. The v1 finding that IG wins both (33 pairs) did not replicate. The console label
+"Most faithful (tested)" for IG should become "Best on deletion".

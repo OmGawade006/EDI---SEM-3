@@ -17,6 +17,12 @@ Definitions (all on one split; the headline uses the grouped_v1 TEST split)
   ``base_rate`` / ``strict_base_rate`` = mean over queries of the relevant fraction of the gallery (chance).
 * Optional semantic verification (ablation C) re-orders the top-M by similarity with
   ``similarity + w * soft_jaccard(predicted_query_labels, candidate_labels)``.
+  ``verify_labels`` selects where ``candidate_labels`` come from:
+  - ``"catalog"`` (default, config C): the candidate's catalogue BEN-19 labels. These are ALSO the relevance
+    labels, so this variant is circular / optimistic for the semantic metrics.
+  - ``"predicted"`` (config C'): the label head's prediction for the candidate in its own (target) modality,
+    binarised at ``PRED_LABEL_THRESHOLD`` (top-1 label kept if none passes). No candidate ground truth is used
+    by the ranking; ground truth is only used to score it.
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from app.evaluation import metrics as M
-from app.retrieval.verifier import DEFAULT_RERANK_DEPTH, rerank_order, soft_jaccard
+from app.retrieval.verifier import DEFAULT_RERANK_DEPTH, PREDICTION_THRESHOLD, rerank_order, soft_jaccard
 from app.training.data import FeatureSet
 from app.training.heads import SAME_LOCATION_KM
 
@@ -36,6 +42,33 @@ PAIR_KS: tuple[int, ...] = (1, 5, 10)
 MODES: tuple[tuple[str, str], ...] = (("s1", "s1"), ("s1", "s2"), ("s2", "s1"), ("s2", "s2"))
 CONFIDENCE_TOP_K = 10
 STRICT_JACCARD = 0.5  # strict relevance: Jaccard(query labels, candidate labels) >= this
+VERIFY_LABEL_SOURCES: tuple[str, ...] = ("catalog", "predicted")
+PRED_LABEL_THRESHOLD = PREDICTION_THRESHOLD  # 0.5, same threshold the live engine uses to show predicted labels
+
+
+def predicted_label_sets(probs: np.ndarray, threshold: float = PRED_LABEL_THRESHOLD) -> np.ndarray:
+    """Binary (N, C) label sets from label-head probabilities: p >= threshold; rows with no label above the
+    threshold keep their single most probable label (every BEN-19 labelled patch has >= 1 label)."""
+    p = np.asarray(probs, dtype=np.float64)
+    y = (p >= threshold).astype(np.float32)
+    if p.size:
+        empty = y.sum(axis=1) == 0
+        if empty.any():
+            y[np.flatnonzero(empty), p[empty].argmax(axis=1)] = 1.0
+    return y
+
+
+def candidate_labels(
+    fs: FeatureSet, probs: dict[str, np.ndarray] | None, target_mod: str, rows: np.ndarray, verify_labels: str = "catalog",
+) -> np.ndarray:
+    """Candidate label sets used by semantic verification (NOT by scoring): catalogue labels or predicted ones."""
+    if verify_labels == "catalog":
+        return fs.y19[rows]
+    if verify_labels == "predicted":
+        if probs is None:
+            raise ValueError("verify_labels='predicted' needs label probabilities")
+        return predicted_label_sets(probs[target_mod][rows])
+    raise ValueError(f"unknown verify_labels {verify_labels!r}; choose from {VERIFY_LABEL_SOURCES}")
 
 
 def mode_kind(query: str, target: str) -> str:
@@ -225,9 +258,14 @@ def evaluate_mode(
     weight: float | None = None,
     depth: int = DEFAULT_RERANK_DEPTH,
     strict_jaccard: float = STRICT_JACCARD,
+    verify_labels: str = "catalog",
 ) -> ModeResult:
     """Evaluate one mode. ``probs`` (modality -> (N, 19) label probabilities) and ``weight`` enable semantic
-    verification; with ``weight=None`` the ranking is the plain similarity ranking."""
+    verification; with ``weight=None`` the ranking is the plain similarity ranking. ``verify_labels`` picks the
+    candidate label source of the verifier ("catalog" = config C, "predicted" = config C'); relevance for
+    scoring always uses the catalogue labels."""
+    if verify_labels not in VERIFY_LABEL_SOURCES:
+        raise ValueError(f"unknown verify_labels {verify_labels!r}; choose from {VERIFY_LABEL_SOURCES}")
     use_sem = probs is not None and weight is not None
     pair: dict[str, np.ndarray] = {}
     n_pair = 0
@@ -238,7 +276,8 @@ def evaluate_mode(
             sim1 = similarity(emb, md1)
             rk1 = None
             if use_sem:
-                sem1 = soft_jaccard(probs[query_mod][md1.query_rows], fs.y19[md1.gallery_rows])
+                sem1 = soft_jaccard(probs[query_mod][md1.query_rows],
+                                    candidate_labels(fs, probs, target_mod, md1.gallery_rows, verify_labels))
                 rk1 = rank_candidates(sim1, md1.exclude, sem1, float(weight), depth)
             pair = pair_metrics(pair_ranks(sim1, md1, rk1))
     md2 = build_mode(fs, query_mod, target_mod, split, require_labels=True)
@@ -246,7 +285,9 @@ def evaluate_mode(
         return ModeResult(query_mod, target_mod, n_pair, 0, len(md2.gallery_rows), pair, {}, None, None)
     sim2 = similarity(emb, md2)
     yq, yg = fs.y19[md2.query_rows], fs.y19[md2.gallery_rows]
-    sem2 = soft_jaccard(probs[query_mod][md2.query_rows], yg) if use_sem else None
+    sem2 = (soft_jaccard(probs[query_mod][md2.query_rows],
+                         candidate_labels(fs, probs, target_mod, md2.gallery_rows, verify_labels))
+            if use_sem else None)
     ranking = rank_candidates(sim2, md2.exclude, sem2, float(weight or 0.0), depth)
     semantic = semantic_metrics(ranking, md2, yq, yg, strict_jaccard)
     shared = ((yq @ yg.T) > 0) & ~md2.exclude

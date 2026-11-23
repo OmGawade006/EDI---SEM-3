@@ -27,8 +27,8 @@ type Run =
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 const METHODS: { id: ExplainMethod; label: string; tag: string; hint: string }[] = [
-  { id: 'gradxinput', label: 'Grad x Input', tag: 'Fastest · partly faithful', hint: 'Default and fastest (~10 s on this CPU). One backward pass, gradient times input.' },
-  { id: 'integrated_gradients', label: 'Integrated gradients', tag: 'Most faithful (tested)', hint: 'More robust, slower (~1 min). Accumulates gradients along a path from a mean-image baseline.' },
+  { id: 'gradxinput', label: 'Grad x Input', tag: 'Fastest · best on insertion', hint: 'Default and fastest (~10 s on this CPU). One backward pass, gradient times input.' },
+  { id: 'integrated_gradients', label: 'Integrated gradients', tag: 'Best on deletion (tested)', hint: 'More robust, slower (~1 min). Accumulates gradients along a path from a mean-image baseline.' },
   { id: 'occlusion', label: 'Occlusion', tag: 'Coarse · region-level', hint: 'Slow (~1 min). Blanks 20 x 20 px tiles and measures the score drop. Coarse, 6 x 6 grid.' },
 ];
 
