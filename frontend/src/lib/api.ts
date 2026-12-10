@@ -6,7 +6,7 @@
 
 export const API_BASE: string =
   (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '') ??
-  'http://localhost:8000/api/v1';
+  '/api/v1';
 
 /** Error thrown by every api.ts call. code 'NETWORK' means the backend was unreachable. */
 export class ApiError extends Error {

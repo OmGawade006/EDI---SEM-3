@@ -1,6 +1,6 @@
 # Data, model weights and generated artifacts (large; reproducible with the pipeline in README.md)
-data/
-models/
+/data/
+/models/
 backend/artifacts/
 
 # Secrets and local config (backend/.env holds the dataset path and an optional ANTHROPIC_API_KEY)
